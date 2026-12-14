@@ -8,7 +8,7 @@
 // El juez tiene dos capas: las reglas (src/lib/hacienda.js, siempre) y un modelo de lenguaje que lee
 // el paquete y dice en palabras qué le parece raro. El modelo no cambia cifras: solo puede dejar el
 // semáforo igual o ponerlo peor.
-import { paquete150, paquete102, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2, fichaParaPaquete, TARIFAS, tipoDeFactor, tarifaAplicada, distribucionDeVentas } from "../lib/hacienda.js";
+import { paquete150, paquete102, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2, fichaParaPaquete, TARIFAS, tipoDeFactor, tarifaAplicada, distribucionDeVentas, SIN_IVA } from "../lib/hacienda.js";
 import { leerCSV, leerMonto } from "../lib/diferidos.js";
 
 const API = "https://api.anthropic.com/v1/messages";
@@ -104,6 +104,21 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     limpio.ventas_sin_iva = Object.fromEntries(Object.entries(v).filter(([, val]) => val));
   }
   if ("particularidades" in d) limpio.particularidades = d.particularidades && typeof d.particularidades === "object" ? d.particularidades : {};
+  // Errores 32–33: reglas por proveedor y por cliente para lo que no lleva IVA: { proveedores: { "<cédula o id>": ex|0sd|0cd|exo },
+  // clientes: { …: ex|0sd|0cd }, "*" = todos. Se guardan dentro de particularidades.sinIva y se funden con lo que ya había.
+  if ("sin_iva" in d) {
+    const r = d.sin_iva && typeof d.sin_iva === "object" ? d.sin_iva : {};
+    const previas = (limpio.particularidades || prev?.particularidades || {}).sinIva || {};
+    const out = { proveedores: { ...(previas.proveedores || {}) }, clientes: { ...(previas.clientes || {}) } };
+    for (const grupo of ["proveedores", "clientes"]) for (const [k, val] of Object.entries(r[grupo] || {})) {
+      const clave = String(k).trim().replace(/[-\s]/g, ""); if (!clave) continue;
+      if (val == null || val === "") { delete out[grupo][clave]; continue; }
+      if (!SIN_IVA[String(val).toLowerCase().trim()]) return { error: `sin_iva.${grupo}: ex (exenta), 0sd (no sujeta / sin derecho), 0cd (con derecho)${grupo === "proveedores" ? ", exo (exoneración propia)" : ""}.` };
+      if (grupo === "clientes" && SIN_IVA[String(val).toLowerCase().trim()] === "exo") return { error: "sin_iva.clientes: exo solo aplica a compras." };
+      out[grupo][clave] = SIN_IVA[String(val).toLowerCase().trim()];
+    }
+    limpio.particularidades = { ...(limpio.particularidades || prev?.particularidades || {}), sinIva: out };
+  }
   if ("saldo_favor" in d) { const n = Number(String(d.saldo_favor ?? 0).replace(/\./g, "").replace(",", ".")); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
   if ("saldo_fuente" in d) limpio.saldo_fuente = String(d.saldo_fuente || "").slice(0, 200) || null;

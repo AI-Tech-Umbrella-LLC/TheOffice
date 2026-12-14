@@ -14,7 +14,8 @@
   los casos complejos revelan los errores 27–38.
 - Error 28 (juez de cero ventas) integrado a `main` (PR #6, 14-dic).
 - En revisión (14-dic, ramas encadenadas en este orden, 148 pruebas en verde): `fix/error-29-casilla-637`,
-  `fix/error-30-compras-sin-comprobante`, `fix/error-31-compras-inusuales`, `fix/error-27-ventas-asiento-resumen`.
+  `fix/error-30-compras-sin-comprobante`, `fix/error-31-compras-inusuales`, `fix/error-27-ventas-asiento-resumen` (PR #7–#10, CI en verde),
+  `fix/error-32-33-sin-iva-sin-clasificar` (sobre la anterior).
 - Bloqueado: escritura en Odoo (hasta que TecnoDEM confirme el ambiente de pruebas) y envío real de correo (SMTP).
 
 ## Próximos entregables (en orden)
@@ -31,7 +32,10 @@ Orden propuesto por Victor el 13-dic: primero lo que puede llevar a declarar un 
    sugerido si todo el IVA fuera al 13 %; con facturas además, no entran y se avisa. Los asientos manuales que tocan el IVA
    sin ingresos (ajustes de IVA no acreditable) se listan en la observación «ajustes-iva». En IASIMA 2026-09 hay 13 asientos
    resumen en 11 compañías: 3 son al 13 % puro, los demás mezclan gravadas y sin IVA (gasolineras, servicios médicos).*
-5. **Compras y ventas sin IVA sin clasificar** (Errores 32–33): pedir la clasificación y guardarla como regla por proveedor/cliente.
+5. **Compras y ventas sin IVA sin clasificar** (Errores 32–33). *En revisión (`fix/error-32-33-sin-iva-sin-clasificar`): las líneas de
+   factura sin impuesto se agrupan por tercero y el juez las pide (amarillo); la regla se guarda en la ficha (`guardar_ficha_iva` →
+   `sin_iva.proveedores` / `sin_iva.clientes`, por cédula o id, `*` = todos: ex, 0sd, 0cd, exo) y la próxima corrida las lleva a su
+   casilla; la misma regla reclasifica el «Exento» de Odoo de ese tercero (Error 33).*
 6. **Ficha IVA por cliente** (Errores 34 y 36): ventas del año anterior por tarifa, respuesta sobre destino de compras, prácticas del contador.
 7. **Plugin — rectificaciones** (Errores 35 y 38): fijar cada campo de selección según la ficha; documentar que no hay borrador.
 8. **Comparador — casilla #637** (Error 29). *En revisión: `cex` leído del portal se compara contra `cex + c0cd`.*
@@ -66,3 +70,5 @@ Cada sesión agrega una línea al cerrar: fecha · qué quedó hecho · PR · qu
 - 14-dic-2026 (sesión de David) · Errores 29, 30, 31 y 27 en cuatro ramas encadenadas (una por entregable, cada una con su
   prueba; 148 en verde), listas para PR en ese orden. Sigue: Errores 32–33 (compras y ventas sin IVA sin clasificar), ficha
   IVA (34/36), Cierre con proporción (log 8-dic). Bloqueos: los mismos; las ramas se suben desde la PC de David.
+- 14-dic-2026 (misma sesión) · PR #7–#10 abiertos con CI en verde. Errores 32–33 en `fix/error-32-33-sin-iva-sin-clasificar` (149 pruebas).
+  Sigue: ficha IVA (34/36: ventas del año anterior por tarifa y la respuesta sobre destino de compras), Cierre con proporción.
