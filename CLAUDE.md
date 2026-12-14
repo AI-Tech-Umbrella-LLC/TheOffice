@@ -17,7 +17,7 @@ Estado frente a la Biblia v1.0: `docs/estado-del-proyecto.md`. Bitácoras de pru
 
 ```bash
 npm install                                   # única dependencia: nodemailer
-npm test                                      # node --test test/*.test.js (146 pruebas, sin tocar Odoo)
+npm test                                      # node --test test/*.test.js (147 pruebas, sin tocar Odoo)
 ODOO_SIMULADO=test/simulado/instancia.json npm run recepcion   # agente contra un Odoo de mentira
 npm run servicio                              # app en http://localhost:4180
 npm run simulado                              # regenera la instancia simulada

@@ -101,6 +101,25 @@ test("El agente arma las tres declaraciones desde Odoo y el juez marca lo que ha
   assert.equal(r.totales.declaraciones150, 1);
 });
 
+test("Error 28: una compañía con las ventas del mes en un asiento resumen (sin facturas) sale en rojo, no en amarillo", async () => {
+  const datos = instancia();
+  const C2 = [2, "Compañía B"];
+  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003" });
+  datos["account.move"].push({ id: 50, company_id: C2, move_type: "entry", state: "posted", date: "2026-02-28", partner_id: false, e_key: false, amount_untaxed: 0, reversed_entry_id: false });
+  const asiento = (id, account_id, balance) => ({ id, company_id: C2, move_id: [50, "Registro de ingresos por ventas"], move_type: "entry", date: "2026-02-28", parent_state: "posted", tax_ids: [], balance, tax_line_id: false, account_id });
+  datos["account.move.line"].push(asiento(950, [700, "Ventas"], -800000), asiento(951, [210, "IVA por pagar"], -104000), asiento(952, [800, "Caja"], 904000));
+  datos["account.account"].push({ id: 800, name: "Caja", account_type: "asset_cash" });
+  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
+  const pB = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 2);
+  assert.ok(pB, "la compañía B tiene declaración 150 aunque no tenga facturas");
+  assert.equal(pB.extra.ingresosFueraDeFacturas, 800000, "solo la cuenta de ingreso, sin el IVA ni la caja");
+  assert.equal(pB.juez.semaforo, "rojo");
+  assert.ok(pB.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
+  assert.ok(!r.sinDeclaracion.some(x => x.companiaId === 2));
+  const pA = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
+  assert.ok(!pA.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "la compañía con facturas de venta no cambia");
+});
+
 test("Exoneraciones (TecnoDEM): la venta a zona franca sale de la tarifa y va a «autorizadas sin impuesto»; el débito cuadra; la exoneración vencida frena", async () => {
   const datos = instancia();
   const C2 = [2, "Lirio"];
@@ -403,6 +422,23 @@ test("El crédito esperado se calcula como el portal: prorrata, tarifa reducida 
   // sin ventas de ningún lado y con compras: el portal mandaría todo a gasto; se avisa
   const sinVentas = paquete150({ compania: "Y", companiaId: 15, periodo: "2026-09", agregados: [compras13], extra: {} });
   assert.ok(juezDeReglas(sinVentas).observaciones.some(o => o.regla === "sin-ventas"));
+  // Error 28: cero ventas en facturas con compras normales → rojo (posibles ventas fuera de facturas)
+  const j28 = juezDeReglas(sinVentas);
+  assert.equal(j28.semaforo, "rojo", "cero ventas con compras no puede quedar en amarillo");
+  assert.ok(j28.observaciones.some(o => o.regla === "ventas-fuera-de-facturas" && o.nivel === "critico" && /posibles ventas registradas fuera de facturas/.test(o.texto)));
+  // Error 28: sin compras, pero con ingresos del mes en asientos del diario (asiento resumen) → rojo
+  const soloAsiento = paquete150({ compania: "B", companiaId: 16, periodo: "2026-09", agregados: [], extra: { ingresosFueraDeFacturas: 1500000 } });
+  const jA = juezDeReglas(soloAsiento);
+  assert.equal(jA.semaforo, "rojo");
+  assert.ok(jA.observaciones.some(o => o.regla === "ventas-fuera-de-facturas" && /1\D?500\D?000/.test(o.texto)), "cita el monto de ingresos en asientos");
+  assert.ok(!jA.observaciones.some(o => o.regla === "actividad"), "no dice que va en cero si hay ingresos en asientos");
+  // sin ventas, sin compras y sin ingresos en asientos: sigue siendo la declaración en cero (info), no rojo
+  const enCero = paquete150({ compania: "Z", companiaId: 17, periodo: "2026-09", agregados: [], extra: {} });
+  assert.ok(!juezDeReglas(enCero).observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
+  assert.ok(juezDeReglas(enCero).observaciones.some(o => o.regla === "actividad"));
+  // con ventas en facturas, ingresos adicionales en asientos no disparan la regla
+  const conVentas = paquete150({ compania: "W", companiaId: 18, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 500000, impuesto: 65000, documentos: 1 }, compras13], extra: { ingresosFueraDeFacturas: 20000 } });
+  assert.ok(!juezDeReglas(conVentas).observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
   // ventas negativas (notas mayores que las ventas): alto
   const neg = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-10", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: -200000, impuesto: -26000, documentos: 3 }], extra: {} });
   assert.ok(juezDeReglas(neg).observaciones.some(o => o.regla === "ventas-negativas"));

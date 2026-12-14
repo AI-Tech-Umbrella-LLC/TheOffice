@@ -120,6 +120,15 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     anterior.set(cia, x);
   }
 
+  // Error 28: ingresos del mes registrados fuera de facturas (asientos del diario, p. ej. un asiento resumen
+  // de ventas). Solo cuentas de ingreso operativo («income»), para no confundir diferencial cambiario o intereses.
+  const ingresosFuera = new Map();
+  try {
+    for (const g of await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["move_type", "=", "entry"], ["account_id.account_type", "=", "income"]], ["balance:sum"], ["company_id"]], { lazy: false })) {
+      const v = -(Number(g.balance) || 0); if (v > 0.005) ingresosFuera.set(idDe(g.company_id), r2(v));
+    }
+  } catch { /* instancia sin account_type en las cuentas: la regla queda solo con compras */ }
+
   // --- Señales del periodo por compañía: borradores, notas sin ligar, estado en Hacienda
   const porCia = (filas, f) => { const m = new Map(); for (const x of filas) { const cia = idDe(x.company_id); m.set(cia, (m.get(cia) || 0) + f(x)); } return m; };
   const borradores = porCia(await odoo.leer("account.move", "read_group", [[["state", "=", "draft"], ["move_type", ...tipoDoc], ["date", ">=", d], ["date", "<", h]], [], ["company_id"]], { lazy: false }), x => x.__count);
@@ -187,13 +196,15 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       saldoAFavorAnterior: aj.saldoAnterior ?? saldoFicha ?? previa?.favor ?? 0,
       fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : saldoFicha != null ? `ficha del cliente: ${ficha.saldoFuente || "libro de saldos"} (confirmado a ${ficha.saldoConfirmadoEn})` : previa ? `declaración ${previa.periodo} en la Oficina (sin confirmar contra la Cuenta Tributaria)` : null,
       anterior: anterior.get(cia) || null, borradores: borradores.get(cia) || 0, notasSinLigar: notas.get(cia) || 0, rechazadosHacienda: rechazados.get(cia) || 0, comprasSinAceptar: sinAceptar.get(cia) || 0,
+      ingresosFueraDeFacturas: ingresosFuera.get(cia) || 0,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
       exoneraciones: [...(exoUsadas.get(cia) || [])], exoneracionesVencidas: [...(vencidas.get(cia) || [])] } });
     p150.fuentes = lista;                 // para recalcular con otros ajustes sin volver a Odoo
     p150.juez = juezDeReglas(p150);
     // Con movimiento, con declaración anterior en la Oficina o con ficha de IVA (inscrita): se prepara, aunque
     // vaya en cero (el IVA en cero también se declara). Sin nada de eso, se lista como «sin declaración».
-    if (ciasConMovimiento.has(cia) || previa || (ficha && ficha.fuente !== "resumen")) paquetes.push(p150);
+    // (Error 28) también si solo hay ingresos en asientos del diario: así sale en rojo y no como «sin declaración».
+    if (ciasConMovimiento.has(cia) || ingresosFuera.has(cia) || previa || (ficha && ficha.fuente !== "resumen")) paquetes.push(p150);
     else sinDeclaracion.push({ companiaId: cia, compania: nombre });
     // 270
     const compras = new Map();
