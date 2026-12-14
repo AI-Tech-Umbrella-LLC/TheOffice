@@ -276,7 +276,14 @@ export function juezDeReglas(p) {
       if (v(x.anterior.debito, p.totales.debito) > 0.5 && Math.abs(p.totales.debito - x.anterior.debito) > 100000) ob("variacion", "alto", `El IVA cobrado cambió ${Math.round(v(x.anterior.debito, p.totales.debito) * 100)}% contra el mes anterior (₡${colones(x.anterior.debito)} → ₡${colones(p.totales.debito)}).`);
       if (v(x.anterior.credito, p.totales.soportado) > 0.5 && Math.abs(p.totales.soportado - x.anterior.credito) > 100000) ob("variacion", "alto", `El IVA pagado cambió ${Math.round(v(x.anterior.credito, p.totales.soportado) * 100)}% contra el mes anterior (₡${colones(x.anterior.credito)} → ₡${colones(p.totales.soportado)}).`);
     }
-    if (!p.totales.ventas && !p.totales.compras) ob("actividad", "info", "Sin ventas ni compras en el periodo: la declaración va en cero (si la compañía sigue activa ante Hacienda, igual se presenta).");
+    // Error 28: cero ventas en facturas con compras o con ingresos del mes en asientos del diario (p. ej. un
+    // asiento resumen de ventas): la Oficina no ve esas ventas y declararía saldo a favor. Se frena en rojo.
+    const fuera = Number(x.ingresosFueraDeFacturas) || 0;
+    if (!p.totales.ventas && (p.totales.compras > 0 || fuera > 0)) {
+      const senales = [p.totales.compras > 0 ? `₡${colones(p.totales.compras)} de compras` : null, fuera > 0 ? `₡${colones(fuera)} de ingresos del mes en asientos del diario` : null].filter(Boolean).join(" y ");
+      ob("ventas-fuera-de-facturas", "critico", `Cero ventas en facturas con ${senales}: posibles ventas registradas fuera de facturas (por ejemplo, un asiento resumen del mes). Revisar en Odoo antes de cargar; si de verdad no hubo ventas, apruebe en rojo con una nota.`);
+    }
+    if (!p.totales.ventas && !p.totales.compras && !fuera) ob("actividad", "info", "Sin ventas ni compras en el periodo: la declaración va en cero (si la compañía sigue activa ante Hacienda, igual se presenta).");
     else if (!p.totales.ventas && p.totales.soportado > 0) ob("sin-ventas", "alto", `Sin ventas en el periodo y ₡${colones(p.totales.soportado)} de IVA pagado: el portal lo manda entero a gasto para utilidades (crédito 0) salvo que se marque «Aunque no declaro ventas, requiero usar créditos». Decidir antes de cargar; la Oficina lo calculó como crédito.`);
     if (p.totales.favor > 0) ob("favor", "info", `Quedaría un saldo a favor de ₡${colones(p.totales.favor)} para el periodo siguiente (control contra la Cuenta Tributaria).`);
   }
