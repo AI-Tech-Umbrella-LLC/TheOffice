@@ -12,25 +12,29 @@
   con la numeración de siempre; lo nuevo se integra con un PR por tanda.
 - Comparación piloto del IVA 150 (11-dic): la compañía piloto y las 4 entidades del grupo coinciden al colón;
   los casos complejos revelan los errores 27–38.
-- En revisión: Error 28 (juez de cero ventas), rama `fix/error-28-cero-ventas`, 147 pruebas en verde.
+- Error 28 (juez de cero ventas) integrado a `main` (PR #6, 14-dic).
+- En revisión (14-dic, ramas encadenadas en este orden, 148 pruebas en verde): `fix/error-29-casilla-637`,
+  `fix/error-30-compras-sin-comprobante`, `fix/error-31-compras-inusuales`, `fix/error-27-ventas-asiento-resumen`.
 - Bloqueado: escritura en Odoo (hasta que TecnoDEM confirme el ambiente de pruebas) y envío real de correo (SMTP).
 
 ## Próximos entregables (en orden)
 
 Orden propuesto por Victor el 13-dic: primero lo que puede llevar a declarar un monto equivocado sin aviso.
 
-1. **Juez — regla de cero ventas** (Error 28): compras o ingresos del mes en asientos del diario con cero ventas
-   facturadas → rojo, con la observación «posibles ventas registradas fuera de facturas». Protege mientras se resuelve el 27.
-   *En revisión (rama `fix/error-28-cero-ventas`).*
+1. **Juez — regla de cero ventas** (Error 28). *En `main` (PR #6).*
 2. **Alerta de compras inusuales o de partes relacionadas** (Error 31) antes de tomarlas como crédito.
-3. **Compras que no son comprobante electrónico** (Error 30): filtrar o marcar en rojo las que no tienen consecutivo de 20 dígitos.
-4. **Ventas por asiento resumen** (Error 27, pedido de Victor): reconocer como ventas del mes los asientos
-   manuales de ingresos con IVA por pagar; tomar base e IVA por tarifa de las cuentas; si no se puede
-   determinar la tarifa, preparar con observación y semáforo rojo. Incluir asientos de ajuste de IVA.
+   *En revisión: una factura ≥ 50 % de las compras del mes (y ≥ ₡1 M) o cualquier compra a una compañía del grupo → rojo con documento, proveedor y motivo.*
+3. **Compras que no son comprobante electrónico** (Error 30). *En revisión: las compras sin clave (`e_key`) se apartan del 150
+   (sin crédito), el juez las anota en amarillo con ejemplos y siguen yendo al 270.*
+4. **Ventas por asiento resumen** (Error 27, pedido de Victor). *En revisión: sin facturas de venta, los asientos con ingreso
+   e «IVA por pagar» entran al 150 con la tarifa deducida (IVA ÷ base); sin tarifa única quedan fuera y en rojo con el reparto
+   sugerido si todo el IVA fuera al 13 %; con facturas además, no entran y se avisa. Los asientos manuales que tocan el IVA
+   sin ingresos (ajustes de IVA no acreditable) se listan en la observación «ajustes-iva». En IASIMA 2026-09 hay 13 asientos
+   resumen en 11 compañías: 3 son al 13 % puro, los demás mezclan gravadas y sin IVA (gasolineras, servicios médicos).*
 5. **Compras y ventas sin IVA sin clasificar** (Errores 32–33): pedir la clasificación y guardarla como regla por proveedor/cliente.
 6. **Ficha IVA por cliente** (Errores 34 y 36): ventas del año anterior por tarifa, respuesta sobre destino de compras, prácticas del contador.
 7. **Plugin — rectificaciones** (Errores 35 y 38): fijar cada campo de selección según la ficha; documentar que no hay borrador.
-8. **Comparador — casilla #637** (Error 29): comparar contra `cex + c0cd`. Al final: es un aviso falso y no cambia el impuesto.
+8. **Comparador — casilla #637** (Error 29). *En revisión: `cex` leído del portal se compara contra `cex + c0cd`.*
 
 Agregados por Victor el 13-dic (sin orden asignado todavía):
 
@@ -59,3 +63,6 @@ Cada sesión agrega una línea al cerrar: fecha · qué quedó hecho · PR · qu
 - 12-dic-2026 · Se crea este archivo y `CLAUDE.md` a partir del estado del repositorio y del log del 11-dic.
 - 14-dic-2026 · PR #2 integrado: bitácoras en `logs/`. Entregables reordenados según Victor (13-dic) y agregados el Error 37
   y el pendiente del agente Cierre. Error 28 en PR, con prueba del agente y del juez. Sigue: Error 31. Bloqueos: los mismos.
+- 14-dic-2026 (sesión de David) · Errores 29, 30, 31 y 27 en cuatro ramas encadenadas (una por entregable, cada una con su
+  prueba; 148 en verde), listas para PR en ese orden. Sigue: Errores 32–33 (compras y ventas sin IVA sin clasificar), ficha
+  IVA (34/36), Cierre con proporción (log 8-dic). Bloqueos: los mismos; las ramas se suben desde la PC de David.
