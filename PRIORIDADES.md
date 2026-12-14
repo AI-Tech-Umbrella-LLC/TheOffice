@@ -36,8 +36,12 @@ Orden propuesto por Victor el 13-dic: primero lo que puede llevar a declarar un 
    factura sin impuesto se agrupan por tercero y el juez las pide (amarillo); la regla se guarda en la ficha (`guardar_ficha_iva` →
    `sin_iva.proveedores` / `sin_iva.clientes`, por cédula o id, `*` = todos: ex, 0sd, 0cd, exo) y la próxima corrida las lleva a su
    casilla; la misma regla reclasifica el «Exento» de Odoo de ese tercero (Error 33).*
-6. **Ficha IVA por cliente** (Errores 34 y 36): ventas del año anterior por tarifa, respuesta sobre destino de compras, prácticas del contador.
-7. **Plugin — rectificaciones** (Errores 35 y 38): fijar cada campo de selección según la ficha; documentar que no hay borrador.
+6. **Ficha IVA por cliente** (Errores 34 y 36). *En revisión (`fix/error-34-36-ficha-iva`): `guardar_ficha_iva` acepta
+   `ventas_anio_anterior` (por tarifa; manda sobre Odoo para la proporción), `destino_compras` (si/no) y `ventas_exentas_fijas`
+   (práctica del contador, entran a vex con observación).*
+7. **Plugin — rectificaciones** (Errores 35 y 38). *En la misma rama: la referencia de casillas fija la pregunta «¿Conoce a qué tipo de
+   ventas destinó las compras?» con `extra.destinoCompras` (nunca el valor por defecto) y documenta que la rectificación no tiene borrador
+   (se digita, se relee, `registrar_carga` sin guardar, Cancelar). Plugin 0.6.1.*
 8. **Comparador — casilla #637** (Error 29). *En revisión: `cex` leído del portal se compara contra `cex + c0cd`.*
 
 Agregados por Victor el 13-dic (sin orden asignado todavía):
@@ -72,3 +76,5 @@ Cada sesión agrega una línea al cerrar: fecha · qué quedó hecho · PR · qu
   IVA (34/36), Cierre con proporción (log 8-dic). Bloqueos: los mismos; las ramas se suben desde la PC de David.
 - 14-dic-2026 (misma sesión) · PR #7–#10 abiertos con CI en verde. Errores 32–33 en `fix/error-32-33-sin-iva-sin-clasificar` (149 pruebas).
   Sigue: ficha IVA (34/36: ventas del año anterior por tarifa y la respuesta sobre destino de compras), Cierre con proporción.
+- 14-dic-2026 (misma sesión) · Errores 34, 35, 36 y 38 en `fix/error-34-36-ficha-iva` (150 pruebas), sobre la rama 32-33.
+  Sigue: Cierre con la proporción de la ficha (log 8-dic), Error 37 (reporte de Odoo), redondeo de bases con ,50.

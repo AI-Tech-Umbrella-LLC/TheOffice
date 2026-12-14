@@ -82,6 +82,7 @@ export async function juezIA({ db, cfg, id, quien, fetchImpl = globalThis.fetch 
 }
 
 // --- La ficha de IVA de cada cliente (lo que no sale de Odoo y vale todo el año) ---
+const TARIFAS_IDS = new Set(["13", "4", "2", "1", "05", "0cd", "ex", "0sd"]);
 const TIPOS_FACTOR = ["prorrata", "tarifa reducida", "pleno", "prorrata y tarifa reducida"];
 export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
   const cia = Number(companiaId);
@@ -118,6 +119,29 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
       out[grupo][clave] = SIN_IVA[String(val).toLowerCase().trim()];
     }
     limpio.particularidades = { ...(limpio.particularidades || prev?.particularidades || {}), sinIva: out };
+  }
+  // Errores 34–36: lo que el portal pregunta y Odoo no sabe, en particularidades
+  const partic = () => (limpio.particularidades || prev?.particularidades || {});
+  if ("ventas_anio_anterior" in d) {
+    const v = d.ventas_anio_anterior;
+    if (!v) limpio.particularidades = { ...partic(), ventasAnioAnterior: null };
+    else {
+      if (typeof v !== "object" || !v.por_tarifa || typeof v.por_tarifa !== "object") return { error: "ventas_anio_anterior: { anio: AAAA, por_tarifa: { '13': colones, '4': …, 'ex': …, '0sd': …, '0cd': … } }." };
+      if (v.anio && !/^\d{4}$/.test(String(v.anio))) return { error: "ventas_anio_anterior.anio: AAAA." };
+      const porTarifa = {};
+      for (const [t, m] of Object.entries(v.por_tarifa)) { const id = String(t).replace(/^v/, ""); if (!TARIFAS_IDS.has(id)) return { error: `ventas_anio_anterior.por_tarifa: tarifas 13, 4, 2, 1, 05, 0cd, ex, 0sd (vino «${t}»).` }; const n = Number(String(m).replace(/\./g, "").replace(",", ".")); if (!Number.isFinite(n) || n < 0) return { error: `ventas_anio_anterior.por_tarifa.${t}: colones, cero o más.` }; if (n > 0) porTarifa[id] = n; }
+      limpio.particularidades = { ...partic(), ventasAnioAnterior: { anio: v.anio ? String(v.anio) : null, porTarifa } };
+    }
+  }
+  if ("destino_compras" in d) {
+    const v = String(d.destino_compras || "").toLowerCase().trim();
+    if (v && !["si", "sí", "no"].includes(v)) return { error: "destino_compras: si o no («¿Conoce a qué tipo de ventas destinó las compras?»)." };
+    limpio.particularidades = { ...partic(), destinoCompras: v ? (v === "no" ? "no" : "si") : null };
+  }
+  if ("ventas_exentas_fijas" in d) {
+    const n = d.ventas_exentas_fijas == null || d.ventas_exentas_fijas === "" ? 0 : Number(String(d.ventas_exentas_fijas).replace(/\./g, "").replace(",", "."));
+    if (!Number.isFinite(n) || n < 0) return { error: "ventas_exentas_fijas: colones, cero o más (0 = ninguna)." };
+    limpio.particularidades = { ...partic(), ventasExentasFijas: n || null };
   }
   if ("saldo_favor" in d) { const n = Number(String(d.saldo_favor ?? 0).replace(/\./g, "").replace(",", ".")); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
