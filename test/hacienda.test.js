@@ -40,6 +40,7 @@ function instancia() {
       ln(nc, [1], 100000), tl(nc, T13V, 13000),                       // nota de crédito: resta
       ln(c1, [2], 400000, { account_id: [600, "Gastos"] }), tl(c1, T13C, 52000),   // compra 13%
       ln(c2, [4], 100000, { account_id: [600, "Gastos"] }), tl(c2, TNA, 13000),    // no acreditable
+      ln(c3, [2], 50000, { account_id: [600, "Gastos"] }), tl(c3, T13C, 6500),      // sin clave (Error 30): no entra al 150, va al 270
       ln(vEne, [1], -100000), tl(vEne, T13V, -13000),                 // enero (mes anterior)
       { id: 900, company_id: C1, move_id: [c1.id, "x"], move_type: "in_invoice", date: "2026-02-12", parent_state: "posted", tax_ids: [], balance: 30000, tax_line_id: false, account_id: [601, "Multas no deducibles"] }
     ],
@@ -88,7 +89,9 @@ test("El agente arma las tres declaraciones desde Odoo y el juez marca lo que ha
   const p150 = r.paquetes.find(p => p.impuesto === "150"), p270 = r.paquetes.find(p => p.impuesto === "270"), p102 = r.paquetes.find(p => p.impuesto === "102");
   const c = Object.fromEntries(p150.casillas.map(x => [x.id, x.monto]));
   assert.equal(c.v13, 900000, "1 000 000 menos la nota de 100 000"); assert.equal(c.d13, 117000); assert.equal(c.vex, 200000);
-  assert.equal(c.c13, 500000); assert.equal(c.s13, 52000); assert.equal(c.sna, 13000);
+  assert.equal(c.c13, 500000, "la compra sin comprobante electrónico (50 000) no entra"); assert.equal(c.s13, 52000); assert.equal(c.sna, 13000);
+  assert.deepEqual({ ...p150.extra.comprasSinComprobante, ejemplos: undefined }, { documentos: 1, base: 50000, impuesto: 6500, ejemplos: undefined }, "Error 30: se aparta y se cuenta");
+  assert.ok(p150.juez.observaciones.some(o => o.regla === "sin-comprobante" && /50.000 de base/.test(o.texto) && /270/.test(o.texto)));
   assert.equal(p150.extra.borradores, 1);
   assert.deepEqual(p150.extra.anterior, { debito: 13000, credito: 0 });
   assert.equal(p150.juez.semaforo, "amarillo");
@@ -96,7 +99,7 @@ test("El agente arma las tres declaraciones desde Odoo y el juez marca lo que ha
   assert.ok(p150.juez.observaciones.some(o => o.regla === "variacion"), "117 000 contra 13 000 es más de 50 %");
   assert.equal(p270.totales.total, 50000); assert.equal(p270.filas[0].cedula, "3102000002");
   const c102 = Object.fromEntries(p102.casillas.map(x => [x.id, x.monto]));
-  assert.equal(c102.ing, 1200000, "acumulado del año: incluye enero"); assert.equal(c102.nd, 30000, "la cuenta «no deducible» se separa"); assert.equal(c102.gas, 500000);
+  assert.equal(c102.ing, 1200000, "acumulado del año: incluye enero"); assert.equal(c102.nd, 30000, "la cuenta «no deducible» se separa"); assert.equal(c102.gas, 550000, "la compra sin comprobante sí es gasto en renta");
   assert.equal(p102.porValidar, true);
   assert.equal(r.totales.declaraciones150, 1);
 });

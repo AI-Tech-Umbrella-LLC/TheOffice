@@ -276,6 +276,10 @@ export function juezDeReglas(p) {
       if (v(x.anterior.debito, p.totales.debito) > 0.5 && Math.abs(p.totales.debito - x.anterior.debito) > 100000) ob("variacion", "alto", `El IVA cobrado cambió ${Math.round(v(x.anterior.debito, p.totales.debito) * 100)}% contra el mes anterior (₡${colones(x.anterior.debito)} → ₡${colones(p.totales.debito)}).`);
       if (v(x.anterior.credito, p.totales.soportado) > 0.5 && Math.abs(p.totales.soportado - x.anterior.credito) > 100000) ob("variacion", "alto", `El IVA pagado cambió ${Math.round(v(x.anterior.credito, p.totales.soportado) * 100)}% contra el mes anterior (₡${colones(x.anterior.credito)} → ₡${colones(p.totales.soportado)}).`);
     }
+    // Error 30: compras sin comprobante electrónico (sin clave): no entran al 150 y no dan crédito. Se avisa
+    // para que, si en realidad son facturas electrónicas con la clave sin registrar, se corrija en Odoo.
+    const csc = x.comprasSinComprobante;
+    if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito; van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
     // Error 28: cero ventas en facturas con compras o con ingresos del mes en asientos del diario (p. ej. un
     // asiento resumen de ventas): la Oficina no ve esas ventas y declararía saldo a favor. Se frena en rojo.
     const fuera = Number(x.ingresosFueraDeFacturas) || 0;

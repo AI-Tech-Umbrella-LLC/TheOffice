@@ -45,7 +45,19 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   // Las líneas de impuesto traen también las de exoneración de TecnoDEM (display_type «exo»): revierten
   // el IVA de una venta a un cliente exonerado (zona franca, art. 8…). Netas dan el débito real.
   const impLineas = await odoo.leerTodo("account.move.line", [["parent_state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["move_type", ...tipoDoc], ["tax_line_id", "!=", false]],
-    ["company_id", "tax_line_id", "move_type", "balance", "display_type"]);
+    ["company_id", "tax_line_id", "move_type", "balance", "display_type", "move_id"]);
+  // Error 30: compras sin comprobante electrónico (sin clave de Hacienda: recibos, documentos con número corto)
+  // no dan derecho a crédito y el contador no las declara en el 150. Se apartan: no entran a las casillas y el
+  // juez las anota por compañía. Siguen yendo al 270 (compras sin comprobante) como siempre.
+  const sinClave = await odoo.leerTodo("account.move", [["state", "=", "posted"], ["move_type", "in", COMPRA], ["date", ">=", d], ["date", "<", h], ["e_key", "=", false]], ["company_id", "partner_id", "amount_untaxed", "move_type", "name", "ref"]);
+  const idsSinClave = new Set(sinClave.map(x => x.id));
+  const sinComprobante = new Map();   // cia → { documentos, base, impuesto, ejemplos }
+  const apartar = (cia, campo, monto, x) => {
+    const r = sinComprobante.get(cia) || { documentos: new Set(), base: 0, impuesto: 0, ejemplos: [] };
+    r[campo] += monto; if (x) { r.documentos.add(x.id); if (r.ejemplos.length < 5) r.ejemplos.push(`${String(x.name || x.ref || x.id)} (${nombreDe(x.partner_id) || "sin proveedor"})`); }
+    sinComprobante.set(cia, r);
+  };
+  const movSinClave = new Map(sinClave.map(x => [x.id, x]));
   log(`${bases.length} líneas con impuesto, ${impLineas.length} líneas de IVA (${impLineas.filter(x => x.display_type === "exo").length} de exoneración)`);
   // Catálogo de exoneraciones (TecnoDEM), para saber cuál es y si está vencida
   const exoneraciones = new Map();
@@ -65,6 +77,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   const vencidas = new Map(), exoUsadas = new Map();   // por compañía
   for (const l of bases) {
     const uso = VENTA.includes(l.move_type) ? "sale" : "purchase", signo = uso === "sale" ? -1 : 1, cia = idDe(l.company_id);
+    if (uso === "purchase" && idsSinClave.has(idDe(l.move_id))) { apartar(cia, "base", signo * (Number(l.balance) || 0), movSinClave.get(idDe(l.move_id))); continue; }
     const exoImp = Number(l.total_exonerate_cc) || 0;
     for (const impId of l.tax_ids || []) {
       const a = ag(cia, impId, uso); a.base += signo * (Number(l.balance) || 0); a.docs.add(idDe(l.move_id));
@@ -80,6 +93,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   }
   for (const g of impLineas) {
     const uso = VENTA.includes(g.move_type) ? "sale" : "purchase", signo = uso === "sale" ? -1 : 1;
+    if (uso === "purchase" && idsSinClave.has(idDe(g.move_id))) { apartar(idDe(g.company_id), "impuesto", signo * (Number(g.balance) || 0), null); continue; }
     ag(idDe(g.company_id), idDe(g.tax_line_id), uso).impuesto += signo * (Number(g.balance) || 0);
   }
   // Ventas del año anterior por compañía: con ellas el portal reparte el crédito (proporción provisional
@@ -149,9 +163,8 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   }
   log(campoMH ? `Estado en Hacienda leído de ${campoMH}` : "Sin campo de estado en Hacienda en esta instancia");
 
-  // --- 270: compras del mes sin comprobante electrónico
-  const sinClave = await odoo.leerTodo("account.move", [["state", "=", "posted"], ["move_type", "=", "in_invoice"], ["date", ">=", d], ["date", "<", h], ["e_key", "=", false]], ["company_id", "partner_id", "amount_untaxed"]);
-  const idsProv = [...new Set(sinClave.map(x => idDe(x.partner_id)).filter(Boolean))];
+  // --- 270: compras del mes sin comprobante electrónico (las mismas que se apartaron del 150)
+  const idsProv = [...new Set(sinClave.filter(x => x.move_type === "in_invoice").map(x => idDe(x.partner_id)).filter(Boolean))];
   const proveedores = new Map();
   for (let i = 0; i < idsProv.length; i += 500) for (const p of await odoo.leer("res.partner", "search_read", [[["id", "in", idsProv.slice(i, i + 500)]], ["name", "vat"]], { context: { active_test: false } })) proveedores.set(p.id, p);
 
@@ -197,6 +210,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : saldoFicha != null ? `ficha del cliente: ${ficha.saldoFuente || "libro de saldos"} (confirmado a ${ficha.saldoConfirmadoEn})` : previa ? `declaración ${previa.periodo} en la Oficina (sin confirmar contra la Cuenta Tributaria)` : null,
       anterior: anterior.get(cia) || null, borradores: borradores.get(cia) || 0, notasSinLigar: notas.get(cia) || 0, rechazadosHacienda: rechazados.get(cia) || 0, comprasSinAceptar: sinAceptar.get(cia) || 0,
       ingresosFueraDeFacturas: ingresosFuera.get(cia) || 0,
+      comprasSinComprobante: sinComprobante.has(cia) ? { documentos: sinComprobante.get(cia).documentos.size, base: r2(sinComprobante.get(cia).base), impuesto: r2(sinComprobante.get(cia).impuesto), ejemplos: sinComprobante.get(cia).ejemplos } : null,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
       exoneraciones: [...(exoUsadas.get(cia) || [])], exoneracionesVencidas: [...(vencidas.get(cia) || [])] } });
     p150.fuentes = lista;                 // para recalcular con otros ajustes sin volver a Odoo
@@ -208,7 +222,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     else sinDeclaracion.push({ companiaId: cia, compania: nombre });
     // 270
     const compras = new Map();
-    for (const x of sinClave.filter(x => idDe(x.company_id) === cia)) {
+    for (const x of sinClave.filter(x => idDe(x.company_id) === cia && x.move_type === "in_invoice")) {
       const pid = idDe(x.partner_id) || 0, pr = proveedores.get(pid), k = compras.get(pid) || { partnerId: pid || null, proveedor: pr?.name || nombreDe(x.partner_id) || "(sin proveedor)", cedula: pr?.vat || null, monto: 0, documentos: 0 };
       k.monto += Number(x.amount_untaxed) || 0; k.documentos++; compras.set(pid, k);
     }
