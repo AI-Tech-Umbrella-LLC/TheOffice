@@ -57,7 +57,7 @@ Por tarifa, **Total importe compras a X%** (se escribe) e **Impuesto soportado a
 | --- | --- |
 | `c13`, `c4`, `c2`, `c1`, `c05` | Total importe compras a X% |
 | `s13`, `s4`, … | Impuesto soportado a X%: lo calcula el portal (base × tasa). Releer; se admite ₡1 por documento de diferencia contra Odoo, que redondea línea por línea |
-| `cex` y `c0cd` | **Bienes y servicios exentos** (#637), sumados. Confirmar con el contador si el «Transitorio 0 %» de Odoo debe ir aquí |
+| `cex` y `c0cd` | **Bienes y servicios exentos** (#637), sumados: se escribe `cex + c0cd` y al releer se reporta #637 como `cex` (la Oficina lo compara contra la suma). Confirmado con el contador el 11 dic: el «Transitorio 0 %» va aquí |
 | `cexo` | **Compras autorizadas sin impuesto** (#639) |
 | (sin casilla) | Bienes y servicios adquiridos a otros regímenes (#636), no sujetos (#638), según artículo 19 de la LIVA (#640), bajo el sistema especial (#641): no se escriben salvo que el paquete lo diga en `especiales` |
 | `ctot` | Total de compras: releer |
