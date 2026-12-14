@@ -123,6 +123,33 @@ test("Error 28: una compañía con las ventas del mes en un asiento resumen (sin
   assert.ok(!pA.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "la compañía con facturas de venta no cambia");
 });
 
+test("Error 31: una compra de una compañía del grupo, o una sola factura que pesa la mitad del mes, se frena en rojo antes de tomarla como crédito", async () => {
+  const datos = instancia();
+  const C2 = [2, "Compañía B"];
+  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003", partner_id: [20, "Compañía B"] });
+  datos["res.company"][0].partner_id = [21, "Ceiba"];
+  datos["res.partner"].push({ id: 20, name: "Compañía B", vat: "3101000003" }, { id: 21, name: "Ceiba", vat: "3101000001" }, { id: 30, name: "Proveedor Grande", vat: "3102000009" });
+  // Ceiba compra ₡150 000 a la Compañía B (parte relacionada) y ₡5 000 000 a un proveedor que es el 88 % del mes
+  const mvP = (id, partner, extra = {}) => ({ id, company_id: C1, move_type: "in_invoice", state: "posted", date: "2026-02-20", invoice_date: "2026-02-20", partner_id: partner, e_key: "5" + String(id).padStart(49, "0"), amount_untaxed: 0, reversed_entry_id: false, name: `F-${id}`, ...extra });
+  const ln = (move, base, iva) => [
+    { id: 1000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: "in_invoice", date: move.date, parent_state: "posted", tax_ids: [2], balance: base, tax_line_id: false, account_id: [600, "Gastos"] },
+    { id: 2000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: "in_invoice", date: move.date, parent_state: "posted", tax_ids: [], balance: iva, tax_line_id: [2, "IVA 13% compras"], account_id: [210, "IVA"] }];
+  const rel = mvP(60, [20, "Compañía B"]), grande = mvP(61, [30, "Proveedor Grande"]);
+  datos["account.move"].push(rel, grande);
+  datos["account.move.line"].push(...ln(rel, 150000, 19500), ...ln(grande, 5000000, 650000));
+  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
+  const p = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
+  const inus = p.extra.comprasInusuales;
+  assert.deepEqual(inus.map(c => [c.documento, c.motivo]), [["F-61", "88 % de las compras del mes"], ["F-60", "parte relacionada (compañía del grupo)"]]);
+  assert.equal(p.juez.semaforo, "rojo");
+  assert.ok(p.juez.observaciones.some(o => o.regla === "compra-inusual" && /Proveedor Grande/.test(o.texto) && /Compañía B/.test(o.texto)));
+  // la compra normal de 400 000 (c1) no se marca: pesa menos de la mitad y no es del grupo
+  assert.ok(!inus.some(c => c.documento === "M4" || c.base === 400000));
+  // con el umbral más alto, la grande deja de marcarse; la relacionada sigue
+  const r2 = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02", HACIENDA_COMPRA_INUSUAL_PCT: "95" }, log: () => {} });
+  assert.deepEqual(r2.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1).extra.comprasInusuales.map(c => c.documento), ["F-60"]);
+});
+
 test("Exoneraciones (TecnoDEM): la venta a zona franca sale de la tarifa y va a «autorizadas sin impuesto»; el débito cuadra; la exoneración vencida frena", async () => {
   const datos = instancia();
   const C2 = [2, "Lirio"];
