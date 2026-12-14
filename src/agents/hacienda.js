@@ -194,7 +194,9 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
         const ratio = m.ivaPagar > 0 ? m.ivaPagar / m.ingreso * 100 : 0;
         const t = m.ivaPagar > 0 ? TARIFAS_VENTA.find(([, tasa]) => Math.abs(ratio - tasa) <= Math.max(0.3, tasa * 0.02)) : null;
         if (!ventasPorAsiento.has(m.cia)) ventasPorAsiento.set(m.cia, []);
-        ventasPorAsiento.get(m.cia).push({ asiento: m.nombre, base: r2(m.ingreso), iva: r2(m.ivaPagar), tarifa: t ? t[0] : null, tasa: t ? t[1] : null, ratio: r2(ratio) });
+        // sin tarifa única: si todo el IVA fuera al 13 %, cuánto sería gravado y cuánto sin IVA (mezcla típica: 13 % + exentas)
+        const base13 = !t && m.ivaPagar > 0 ? r2(m.ivaPagar / 0.13) : null, sinIva = base13 != null && base13 <= m.ingreso ? r2(m.ingreso - base13) : null;
+        ventasPorAsiento.get(m.cia).push({ asiento: m.nombre, base: r2(m.ingreso), iva: r2(m.ivaPagar), tarifa: t ? t[0] : null, tasa: t ? t[1] : null, ratio: r2(ratio), ...(sinIva != null ? { siTodoAl13: { gravadas: base13, sinIva } } : {}) });
       } else if (Math.abs(m.ivaPagar) > 0.005 || Math.abs(m.ivaCredito) > 0.005) {
         if (!ajustesIva.has(m.cia)) ajustesIva.set(m.cia, []);
         ajustesIva.get(m.cia).push({ asiento: m.nombre, ivaPagar: r2(-m.ivaPagar), ivaCredito: r2(m.ivaCredito) });

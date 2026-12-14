@@ -139,6 +139,7 @@ test("Errores 27 y 28: las ventas del mes en un asiento resumen entran al 150 co
   assert.equal(pC.extra.ingresosFueraDeFacturas, 500000); assert.equal(pC.extra.ventasPorAsientoSinTarifa.length, 1);
   assert.equal(pC.juez.semaforo, "rojo");
   assert.ok(pC.juez.observaciones.some(o => o.regla === "ventas-asiento-sin-tarifa") && pC.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "Error 28 sigue frenando");
+  assert.deepEqual(pC.extra.ventasPorAsientoSinTarifa[0].siTodoAl13, { gravadas: 384615.38, sinIva: 115384.62 }, "propone el reparto si todo el IVA fuera al 13 %");
   assert.ok(!r.sinDeclaracion.some(x => x.companiaId === 2 || x.companiaId === 3));
   const pA = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
   const cA = Object.fromEntries(pA.casillas.map(x => [x.id, x.monto]));
