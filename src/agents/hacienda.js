@@ -167,14 +167,40 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     anterior.set(cia, x);
   }
 
-  // Error 28: ingresos del mes registrados fuera de facturas (asientos del diario, p. ej. un asiento resumen
-  // de ventas). Solo cuentas de ingreso operativo («income»), para no confundir diferencial cambiario o intereses.
-  const ingresosFuera = new Map();
+  // Error 27 / 28: ventas registradas fuera de facturas. Algunos clientes registran las ventas del mes en un
+  // asiento manual del diario («Registro de ingresos por ventas de <mes>»): ingreso al haber y «IVA por pagar»
+  // al haber. Se leen esos asientos, se deduce la tarifa (IVA ÷ base) y, si la compañía no tiene ventas en
+  // facturas, entran al 150 como ventas por asiento resumen; si la tarifa no se deduce, queda en rojo. Lo que
+  // no se reconoce sigue contando como «ingresos fuera de facturas» (Error 28). Los asientos manuales que tocan
+  // el IVA sin ingresos (ajustes de IVA no acreditable, por ejemplo) se listan para que el contador los vea.
+  const ingresosFuera = new Map(), ventasPorAsiento = new Map(), ajustesIva = new Map();
   try {
-    for (const g of await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["move_type", "=", "entry"], ["account_id.account_type", "=", "income"]], ["balance:sum"], ["company_id"]], { lazy: false })) {
-      const v = -(Number(g.balance) || 0); if (v > 0.005) ingresosFuera.set(idDe(g.company_id), r2(v));
+    const lineasEntry = await odoo.leerTodo("account.move.line", [["parent_state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["move_type", "=", "entry"]], ["company_id", "move_id", "account_id", "balance"]);
+    const cuentasE = await leerCuentas(odoo, lineasEntry.map(l => idDe(l.account_id)));
+    const esIngreso = c => c && c.tipo === "income";
+    const esIvaPagar = c => c && /^liability/.test(c.tipo) && /\biva\b|impuesto (al|de) valor agregado|d[eé]bito fiscal/i.test(c.nombre) && !/acredit|cr[eé]dito|soportad|compras|reten/i.test(c.nombre);
+    const esIvaCredito = c => c && /^asset/.test(c.tipo) && /\biva\b|cr[eé]dito fiscal/i.test(c.nombre) && /acredit|cr[eé]dito|soportad|compras/i.test(c.nombre);
+    const porMove = new Map();
+    for (const l of lineasEntry) {
+      const k = `${idDe(l.company_id)}|${idDe(l.move_id)}`, c = cuentasE.get(idDe(l.account_id)), bal = Number(l.balance) || 0;
+      const m = porMove.get(k) || { cia: idDe(l.company_id), move: idDe(l.move_id), nombre: nombreDe(l.move_id), ingreso: 0, ivaPagar: 0, ivaCredito: 0 };
+      if (esIngreso(c)) m.ingreso += -bal; else if (esIvaPagar(c)) m.ivaPagar += -bal; else if (esIvaCredito(c)) m.ivaCredito += bal;
+      porMove.set(k, m);
     }
-  } catch { /* instancia sin account_type en las cuentas: la regla queda solo con compras */ }
+    const TARIFAS_VENTA = [["13", 13], ["4", 4], ["2", 2], ["1", 1], ["05", 0.5]];
+    for (const m of porMove.values()) {
+      if (m.ingreso > 0.005) {
+        ingresosFuera.set(m.cia, r2((ingresosFuera.get(m.cia) || 0) + m.ingreso));
+        const ratio = m.ivaPagar > 0 ? m.ivaPagar / m.ingreso * 100 : 0;
+        const t = m.ivaPagar > 0 ? TARIFAS_VENTA.find(([, tasa]) => Math.abs(ratio - tasa) <= Math.max(0.3, tasa * 0.02)) : null;
+        if (!ventasPorAsiento.has(m.cia)) ventasPorAsiento.set(m.cia, []);
+        ventasPorAsiento.get(m.cia).push({ asiento: m.nombre, base: r2(m.ingreso), iva: r2(m.ivaPagar), tarifa: t ? t[0] : null, tasa: t ? t[1] : null, ratio: r2(ratio) });
+      } else if (Math.abs(m.ivaPagar) > 0.005 || Math.abs(m.ivaCredito) > 0.005) {
+        if (!ajustesIva.has(m.cia)) ajustesIva.set(m.cia, []);
+        ajustesIva.get(m.cia).push({ asiento: m.nombre, ivaPagar: r2(-m.ivaPagar), ivaCredito: r2(m.ivaCredito) });
+      }
+    }
+  } catch (e) { log(`Ventas por asiento: no se pudieron leer (${e.message}); la regla de cero ventas queda solo con compras`); }
 
   // --- Señales del periodo por compañía: borradores, notas sin ligar, estado en Hacienda
   const porCia = (filas, f) => { const m = new Map(); for (const x of filas) { const cia = idDe(x.company_id); m.set(cia, (m.get(cia) || 0) + f(x)); } return m; };
@@ -225,6 +251,16 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
         exoBase: r2(a.exoBase), exoImpuesto: r2(a.exoImpuesto), documentosExonerados: a.docsExo.size });
     }
     if (desconocidos.length) sinClasificar.set(cia, desconocidos);
+    // Error 27: sin ventas en facturas, las ventas por asiento resumen con tarifa deducida entran al 150
+    const conFacturasDeVenta = lista.some(a => a.uso === "sale" && Math.abs(a.base) > 0.005);
+    const vpa = ventasPorAsiento.get(cia) || [];
+    const reconocidas = [], sinTarifa = [];
+    if (!conFacturasDeVenta) for (const v of vpa) (v.tarifa ? reconocidas : sinTarifa).push(v);
+    for (const [tarifa, grupo] of Object.entries(reconocidas.reduce((m, v) => { (m[v.tarifa] = m[v.tarifa] || []).push(v); return m; }, {}))) {
+      const base = r2(grupo.reduce((t, v) => t + v.base, 0)), impuesto = r2(grupo.reduce((t, v) => t + v.iva, 0));
+      lista.push({ impuestoId: null, nombre: `ventas por asiento resumen (${grupo[0].tasa} %)`, tarifa, tasa: grupo[0].tasa, derecho: true, noAcreditable: false, autorepercusion: false, uso: "sale", base, impuesto, documentos: grupo.length, exoBase: 0, exoImpuesto: 0, documentosExonerados: 0, porAsiento: true });
+    }
+    const ingresosNoReconocidos = r2((ingresosFuera.get(cia) || 0) - reconocidas.reduce((t, v) => t + v.base, 0));
     const aj = ajustesDe(cia, "150", mes);
     const previa = db && db.declaracionAnterior ? db.declaracionAnterior(cia, "150", mes) : null;
     const ficha = fichaParaPaquete(db && db.fichaIva ? db.fichaIva(cia) : null);
@@ -242,7 +278,8 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       saldoAFavorAnterior: aj.saldoAnterior ?? saldoFicha ?? previa?.favor ?? 0,
       fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : saldoFicha != null ? `ficha del cliente: ${ficha.saldoFuente || "libro de saldos"} (confirmado a ${ficha.saldoConfirmadoEn})` : previa ? `declaración ${previa.periodo} en la Oficina (sin confirmar contra la Cuenta Tributaria)` : null,
       anterior: anterior.get(cia) || null, borradores: borradores.get(cia) || 0, notasSinLigar: notas.get(cia) || 0, rechazadosHacienda: rechazados.get(cia) || 0, comprasSinAceptar: sinAceptar.get(cia) || 0,
-      ingresosFueraDeFacturas: ingresosFuera.get(cia) || 0,
+      ingresosFueraDeFacturas: ingresosNoReconocidos > 0.005 ? ingresosNoReconocidos : 0,
+      ventasPorAsiento: reconocidas, ventasPorAsientoSinTarifa: sinTarifa, ventasPorAsientoConFacturas: conFacturasDeVenta ? vpa : [], ajustesIva: ajustesIva.get(cia) || [],
       comprasInusuales: comprasInusuales.get(cia) || [],
       comprasSinComprobante: sinComprobante.has(cia) ? { documentos: sinComprobante.get(cia).documentos.size, base: r2(sinComprobante.get(cia).base), impuesto: r2(sinComprobante.get(cia).impuesto), ejemplos: sinComprobante.get(cia).ejemplos } : null,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
@@ -252,7 +289,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     // Con movimiento, con declaración anterior en la Oficina o con ficha de IVA (inscrita): se prepara, aunque
     // vaya en cero (el IVA en cero también se declara). Sin nada de eso, se lista como «sin declaración».
     // (Error 28) también si solo hay ingresos en asientos del diario: así sale en rojo y no como «sin declaración».
-    if (ciasConMovimiento.has(cia) || ingresosFuera.has(cia) || previa || (ficha && ficha.fuente !== "resumen")) paquetes.push(p150);
+    if (ciasConMovimiento.has(cia) || ingresosFuera.has(cia) || reconocidas.length || previa || (ficha && ficha.fuente !== "resumen")) paquetes.push(p150);
     else sinDeclaracion.push({ companiaId: cia, compania: nombre });
     // 270
     const compras = new Map();
