@@ -69,6 +69,14 @@ export function clasificarImpuesto({ name = "", amount = null, amount_type = "pe
 // distribucion: { anio, total, partes: [{ tipo: "tarifa"|"pleno"|"sin", tasa, monto, share }] } con share en 0–1.
 // ventasSinIva: la ficha del cliente puede decir si sus ventas exentas (ex), no sujetas (0sd) o al 0 % (0cd)
 // dan derecho a crédito («con») o no («sin»); sin ficha vale lo que dice la tarifa de Hacienda.
+// Errores 32–33: la clase de una tarifa sin IVA elegida por el contador en la ficha (por proveedor o cliente):
+// «ex» exenta, «0sd» no sujeta / sin derecho, «0cd» con derecho pleno (art. 32), «exo» exoneración propia (compras).
+export const SIN_IVA = { ex: "ex", exenta: "ex", exento: "ex", "0sd": "0sd", "no-sujeta": "0sd", nosujeta: "0sd", "sin-derecho": "0sd", "0cd": "0cd", "con-derecho": "0cd", exportacion: "0cd", exo: "exo", exonerada: "exo", exonerado: "exo" };
+export function claseSinIva(valor, uso) {
+  const id = SIN_IVA[String(valor || "").toLowerCase().trim()]; if (!id) return null;
+  if (id === "exo") return uso === "purchase" ? { tarifa: "exo", tasa: 0, etiqueta: "Compras autorizadas sin impuesto (exoneración propia)", derecho: true, noAcreditable: false, uso, exonerado: true } : { tarifa: "ex", tasa: 0, etiqueta: TARIFAS["10"].etiqueta, derecho: false, noAcreditable: false, uso };
+  const t = POR_ID[id]; return { tarifa: t.id, tasa: 0, etiqueta: t.etiqueta, derecho: t.derecho, noAcreditable: false, uso };
+}
 export const derechoDe = (tarifa, ventasSinIva = {}) => (ventasSinIva && ventasSinIva[tarifa] ? ventasSinIva[tarifa] === "con" : Boolean(POR_ID[tarifa]?.derecho));
 export function distribucionDeVentas(agregados, anio = null, ventasSinIva = {}) {
   const partes = new Map();
@@ -280,6 +288,14 @@ export function juezDeReglas(p) {
     // para que, si en realidad son facturas electrónicas con la clave sin registrar, se corrija en Odoo.
     const csc = x.comprasSinComprobante;
     if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito; van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
+    // Errores 32–33: compras o ventas sin IVA que en Odoo no dicen si son exentas, no sujetas, exoneradas o con
+    // derecho: no están en ninguna casilla hasta que el contador lo diga (regla por proveedor o cliente en la ficha).
+    const ssc = x.sinIvaSinClasificar || {};
+    for (const [uso, lista] of [["compras", ssc.compras || []], ["ventas", ssc.ventas || []]]) {
+      if (!lista.length) continue;
+      const total = lista.reduce((t, l) => t + l.base, 0);
+      ob(`sin-iva-sin-clasificar-${uso}`, "alto", `${lista.length} ${uso === "compras" ? "proveedor" : "cliente"}${lista.length === 1 ? "" : "es"} con ${uso} sin IVA sin clasificar (₡${colones(total)}): no están en ninguna casilla. Indique en la ficha si son exentas, no sujetas, con derecho a crédito${uso === "compras" ? " o con exoneración propia" : ""} (guardar_ficha_iva → sin_iva.${uso === "compras" ? "proveedores" : "clientes"}): ${lista.slice(0, 5).map(l => `${l.nombre}${l.cedula ? ` (${l.cedula})` : ""}: ₡${colones(l.base)} en ${l.documentos} doc.`).join("; ")}${lista.length > 5 ? "; …" : ""}.`);
+    }
     // Error 27: ventas tomadas de asientos resumen (sin facturas): se dice cuáles; las que no tienen tarifa
     // deducible frenan en rojo; si además hay facturas de venta, los asientos no entran y se avisa por si duplican.
     const vpa = Array.isArray(x.ventasPorAsiento) ? x.ventasPorAsiento : [], vst = Array.isArray(x.ventasPorAsientoSinTarifa) ? x.ventasPorAsientoSinTarifa : [], vcf = Array.isArray(x.ventasPorAsientoConFacturas) ? x.ventasPorAsientoConFacturas : [];

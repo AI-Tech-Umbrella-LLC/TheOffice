@@ -573,3 +573,50 @@ test("En diciembre el agente calcula el factor del año siguiente con las ventas
   assert.ok(fs.factor > 80 && fs.factor < 90, String(fs.factor));
   assert.ok(!p.extra.distribucion || p.extra.distribucion.anio === "2025", "la del año anterior (2025) no tiene ventas en el simulado");
 });
+
+test("Errores 32 y 33: compras y ventas sin IVA sin clasificar se piden por tercero; con la regla en la ficha entran a su casilla, y un «exento» de Odoo se declara como diga la ficha", async () => {
+  const inst = instancia();
+  // una compra sin ningún impuesto a una gasolinera y otra a un condominio; una venta sin impuesto a un cliente
+  inst["res.partner"].push({ id: 40, name: "Gasolinera", vat: "3101000040" }, { id: 41, name: "Condominio", vat: "3101000041" }, { id: 42, name: "Cliente sin IVA", vat: "3101000042" });
+  const mv = (id, tipo, partner) => ({ id, company_id: C1, move_type: tipo, state: "posted", date: "2026-02-22", invoice_date: "2026-02-22", partner_id: partner, e_key: "5" + String(id).padStart(49, "0"), amount_untaxed: 0, reversed_entry_id: false, name: `D-${id}` });
+  const ln = (move, balance, account = [600, "Gastos"]) => ({ id: 3000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: move.move_type, date: move.date, parent_state: "posted", tax_ids: [], balance, tax_line_id: false, partner_id: move.partner_id, account_id: account, display_type: "product" });
+  const gas = mv(80, "in_invoice", [40, "Gasolinera"]), condo = mv(81, "in_invoice", [41, "Condominio"]), vta = mv(82, "out_invoice", [42, "Cliente sin IVA"]);
+  inst["account.move"].push(gas, condo, vta);
+  inst["account.move.line"].push(ln(gas, 120000), ln(condo, 80000), ln(vta, -300000, [700, "Ventas"]),
+    // la contrapartida (cuenta por pagar) no cuenta
+    { id: 3999, company_id: C1, move_id: [80, "D-80"], move_type: "in_invoice", date: "2026-02-22", parent_state: "posted", tax_ids: [], balance: -120000, tax_line_id: false, partner_id: [40, "Gasolinera"], account_id: [2100, "Proveedores"], display_type: "payment_term" });
+  inst["account.account"].push({ id: 2100, name: "Proveedores", account_type: "liability_payable" });
+  // la venta exenta de v2 (200 000) es a un cliente que el contador declara como «no sujeta»
+  inst["account.move"].find(m => m.id === 2).partner_id = [42, "Cliente sin IVA"];
+  inst["account.move.line"].filter(l => l.move_id && l.move_id[0] === 2).forEach(l => { l.partner_id = [42, "Cliente sin IVA"]; });
+  const raiz = mkdtempSync(join(tmpdir(), "hacienda-")); writeFileSync(join(raiz, "sim.json"), JSON.stringify(inst)); mkdirSync(join(raiz, "data"), { recursive: true });
+  writeFileSync(join(raiz, "data", "companias.json"), JSON.stringify(inst["res.company"].map(c => ({ id: c.id, name: c.name }))));
+  const db = new BaseDeDatos(":memory:"), cfg = { ODOO_SIMULADO: "sim.json", HACIENDA_MES: "2026-02" }, corridas = new Corridas({ db, cfg, raiz, raizProyecto: RAIZ });
+  await corridas.correr("hacienda");
+  const leer = () => { const row = db.declaraciones({ impuesto: "150" }).find(x => x.compania_id === 1); return { ...row.paquete, juez: row.juez }; };
+  let p = leer();
+  // (la multa no deducible de c1, sin impuesto, también cuenta: toma el tercero del documento)
+  assert.deepEqual(p.extra.sinIvaSinClasificar.compras.map(c => [c.nombre, c.cedula, c.base, c.documentos]), [["Gasolinera", "3101000040", 120000, 1], ["Condominio", "3101000041", 80000, 1], ["Proveedor Uno", "3102000002", 30000, 1]]);
+  assert.deepEqual(p.extra.sinIvaSinClasificar.ventas.map(c => [c.nombre, c.base]), [["Cliente sin IVA", 300000]]);
+  assert.ok(p.juez.observaciones.some(o => o.regla === "sin-iva-sin-clasificar-compras" && /Gasolinera/.test(o.texto)));
+  assert.ok(p.juez.observaciones.some(o => o.regla === "sin-iva-sin-clasificar-ventas"));
+  let c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.cex || 0, 0, "sin regla, no entran a ninguna casilla"); assert.equal(c.vex, 200000, "la exenta de Odoo sigue como exenta");
+  // el contador decide: gasolinera exenta, condominio no sujeto, el cliente sin IVA vende «no sujeto» (también su «exento» de Odoo)
+  const companias = inst["res.company"].map(x => ({ id: x.id, name: x.name }));
+  const mal = hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "3101000040": "gravada" } } }, quien: "victor", companias });
+  assert.match(mal.error, /sin_iva\.proveedores/);
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "3-101-000040": "exenta", "41": "0sd", "10": "0sd" }, clientes: { "3101000042": "no-sujeta" } } }, quien: "victor", companias });
+  assert.deepEqual(f.ficha.particularidades.sinIva, { proveedores: { "3101000040": "ex", "41": "0sd", "10": "0sd" }, clientes: { "3101000042": "0sd" } });
+  await corridas.correr("hacienda");
+  p = leer();
+  c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.cex, 120000, "la gasolinera entra como compra exenta");
+  assert.equal(p.extra.sinIvaSinClasificar.compras.length, 0); assert.equal(p.extra.sinIvaSinClasificar.ventas.length, 0);
+  assert.equal(c.v0sd, 500000, "Error 33: la venta sin impuesto (300 000) y la «exenta» de Odoo (200 000) del cliente van como no sujetas");
+  assert.equal(c.vex || 0, 0);
+  assert.ok(!p.juez.observaciones.some(o => /sin-iva-sin-clasificar/.test(o.regla)));
+  // borrar una regla
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "41": "" } } }, quien: "victor", companias });
+  assert.deepEqual(db.fichaIva(1).particularidades.sinIva.proveedores, { "3101000040": "ex", "10": "0sd" });
+});
