@@ -25,7 +25,10 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   const anio = mes.slice(0, 4);
   const [d, h] = rangoMes(mes), [dA, hA] = rangoMes(sumarMeses(mes, -1));
   log(`Periodo ${mes}`);
-  const companias = new Map((await odoo.leer("res.company", "search_read", [[], ["name", "vat"]], {})).map(c => [c.id, c]));
+  const companias = new Map((await odoo.leer("res.company", "search_read", [[], ["name", "vat", "partner_id"]], {})).map(c => [c.id, c]));
+  // Partes relacionadas: los contactos que son a su vez compañías de la instancia (mismo grupo), por id y por cédula
+  const partnersGrupo = new Set([...companias.values()].map(c => idDe(c.partner_id)).filter(Boolean));
+  const cedulasGrupo = new Set([...companias.values()].map(c => String(c.vat || "").replace(/\D/g, "")).filter(Boolean));
 
   // --- Impuestos de Odoo → tarifas de Hacienda
   const impuestos = new Map();
@@ -58,6 +61,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     sinComprobante.set(cia, r);
   };
   const movSinClave = new Map(sinClave.map(x => [x.id, x]));
+  const porDocCompra = new Map();      // "cia|move" → base de compra con impuesto del documento (Error 31)
   log(`${bases.length} líneas con impuesto, ${impLineas.length} líneas de IVA (${impLineas.filter(x => x.display_type === "exo").length} de exoneración)`);
   // Catálogo de exoneraciones (TecnoDEM), para saber cuál es y si está vencida
   const exoneraciones = new Map();
@@ -78,6 +82,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   for (const l of bases) {
     const uso = VENTA.includes(l.move_type) ? "sale" : "purchase", signo = uso === "sale" ? -1 : 1, cia = idDe(l.company_id);
     if (uso === "purchase" && idsSinClave.has(idDe(l.move_id))) { apartar(cia, "base", signo * (Number(l.balance) || 0), movSinClave.get(idDe(l.move_id))); continue; }
+    if (uso === "purchase") { const k = `${cia}|${idDe(l.move_id)}`; porDocCompra.set(k, (porDocCompra.get(k) || 0) + signo * (Number(l.balance) || 0)); }
     const exoImp = Number(l.total_exonerate_cc) || 0;
     for (const impId of l.tax_ids || []) {
       const a = ag(cia, impId, uso); a.base += signo * (Number(l.balance) || 0); a.docs.add(idDe(l.move_id));
@@ -96,6 +101,34 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     if (uso === "purchase" && idsSinClave.has(idDe(g.move_id))) { apartar(idDe(g.company_id), "impuesto", signo * (Number(g.balance) || 0), null); continue; }
     ag(idDe(g.company_id), idDe(g.tax_line_id), uso).impuesto += signo * (Number(g.balance) || 0);
   }
+  // Error 31: compras grandes de partes relacionadas o inusuales. Una sola factura que es buena parte de las
+  // compras del mes (HACIENDA_COMPRA_INUSUAL_PCT, 50 % por omisión, y al menos ₡1 000 000), o cualquier compra
+  // relevante a una compañía del mismo grupo, se marca antes de tomarla como crédito: el contador decide.
+  const pctInusual = Math.max(10, Number(cfg.HACIENDA_COMPRA_INUSUAL_PCT) || 50), minimoInusual = Number(cfg.HACIENDA_COMPRA_INUSUAL_MINIMO) || 1000000;
+  const comprasInusuales = new Map();   // cia → [{ documento, proveedor, base, porcentaje, motivo }]
+  {
+    const totalCia = new Map();
+    for (const [k, v] of porDocCompra) { const cia = Number(k.split("|")[0]); totalCia.set(cia, (totalCia.get(cia) || 0) + v); }
+    const idsDoc = [...porDocCompra.keys()].map(k => Number(k.split("|")[1]));
+    const docs = new Map();
+    for (let i = 0; i < idsDoc.length; i += 1000) for (const m of await odoo.leer("account.move", "search_read", [[["id", "in", idsDoc.slice(i, i + 1000)]], ["name", "ref", "partner_id", "company_id"]], {})) docs.set(m.id, m);
+    const idsPart = [...new Set([...docs.values()].map(m => idDe(m.partner_id)).filter(Boolean))];
+    const cedulaDe = new Map();
+    for (let i = 0; i < idsPart.length; i += 500) for (const p of await odoo.leer("res.partner", "search_read", [[["id", "in", idsPart.slice(i, i + 500)]], ["vat"]], { context: { active_test: false } })) cedulaDe.set(p.id, String(p.vat || "").replace(/\D/g, ""));
+    for (const [k, base] of porDocCompra) {
+      const [ciaS, movS] = k.split("|"), cia = Number(ciaS), m = docs.get(Number(movS)); if (!m || base <= 0) continue;
+      const total = totalCia.get(cia) || 0, pct = total > 0 ? base / total * 100 : 0, pid = idDe(m.partner_id);
+      const relacionada = pid && (partnersGrupo.has(pid) || (cedulaDe.get(pid) && cedulasGrupo.has(cedulaDe.get(pid))));
+      const grande = pct >= pctInusual && base >= minimoInusual;
+      if (!relacionada && !grande) continue;
+      if (relacionada && base < 100000) continue;
+      const motivo = [relacionada ? "parte relacionada (compañía del grupo)" : null, grande ? `${Math.round(pct)} % de las compras del mes` : null].filter(Boolean).join("; ");
+      if (!comprasInusuales.has(cia)) comprasInusuales.set(cia, []);
+      comprasInusuales.get(cia).push({ documento: String(m.name || m.ref || m.id), proveedor: nombreDe(m.partner_id) || "sin proveedor", base: r2(base), porcentaje: Math.round(pct), motivo });
+    }
+    for (const l of comprasInusuales.values()) l.sort((a, b) => b.base - a.base);
+  }
+
   // Ventas del año anterior por compañía: con ellas el portal reparte el crédito (proporción provisional
   // desde enero 2026). Y en diciembre, las del año que cierra: el factor del año siguiente, para
   // revisarlo antes de que el portal lo aplique.
@@ -210,6 +243,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : saldoFicha != null ? `ficha del cliente: ${ficha.saldoFuente || "libro de saldos"} (confirmado a ${ficha.saldoConfirmadoEn})` : previa ? `declaración ${previa.periodo} en la Oficina (sin confirmar contra la Cuenta Tributaria)` : null,
       anterior: anterior.get(cia) || null, borradores: borradores.get(cia) || 0, notasSinLigar: notas.get(cia) || 0, rechazadosHacienda: rechazados.get(cia) || 0, comprasSinAceptar: sinAceptar.get(cia) || 0,
       ingresosFueraDeFacturas: ingresosFuera.get(cia) || 0,
+      comprasInusuales: comprasInusuales.get(cia) || [],
       comprasSinComprobante: sinComprobante.has(cia) ? { documentos: sinComprobante.get(cia).documentos.size, base: r2(sinComprobante.get(cia).base), impuesto: r2(sinComprobante.get(cia).impuesto), ejemplos: sinComprobante.get(cia).ejemplos } : null,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
       exoneraciones: [...(exoUsadas.get(cia) || [])], exoneracionesVencidas: [...(vencidas.get(cia) || [])] } });

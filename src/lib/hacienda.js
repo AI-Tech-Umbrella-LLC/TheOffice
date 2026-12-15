@@ -280,6 +280,11 @@ export function juezDeReglas(p) {
     // para que, si en realidad son facturas electrónicas con la clave sin registrar, se corrija en Odoo.
     const csc = x.comprasSinComprobante;
     if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito; van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
+    // Error 31: una compra que pesa demasiado en el mes, o de una parte relacionada, se frena antes de tomarla como
+    // crédito: el contador decide si se declara (en un caso real, una sola factura del grupo era el 75 % de las
+    // compras y volteaba la declaración de impuesto a pagar a saldo a favor).
+    const inus = Array.isArray(x.comprasInusuales) ? x.comprasInusuales : [];
+    if (inus.length) ob("compra-inusual", "critico", `${inus.length} compra${inus.length === 1 ? "" : "s"} por confirmar antes de tomarla${inus.length === 1 ? "" : "s"} como crédito: ${inus.slice(0, 4).map(c => `${c.documento} de ${c.proveedor}, ₡${colones(c.base)} (${c.motivo})`).join("; ")}${inus.length > 4 ? "; …" : ""}. Si no se declara, apruebe con el ajuste correspondiente o excluya el documento en Odoo.`);
     // Error 28: cero ventas en facturas con compras o con ingresos del mes en asientos del diario (p. ej. un
     // asiento resumen de ventas): la Oficina no ve esas ventas y declararía saldo a favor. Se frena en rojo.
     const fuera = Number(x.ingresosFueraDeFacturas) || 0;
