@@ -355,13 +355,17 @@ export const semaforoDe = obs => (obs.some(o => o.nivel === "critico") ? "rojo" 
 // proporción y redondea a su manera.
 export function comparar(p, leido = {}, { tolerancia = 1, toleranciaCredito = 5 } = {}) {
   const dif = [];
+  const monto = id => Number(p.casillas.find(x => x.id === id)?.monto) || 0;
   for (const c of p.casillas) {
     if (!(c.id in leido)) continue;
     const v = Number(leido[c.id]);
     if (!Number.isFinite(v)) { dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: leido[c.id], motivo: "ilegible" }); continue; }
+    // Error 29: el portal tiene un solo campo «Bienes y servicios exentos» (#637) que suma las compras exentas y las
+    // del Transitorio 0 % (c0cd). Si el plugin leyó #637 como cex y no trae c0cd aparte, se compara contra cex + c0cd.
+    const esperado = c.id === "cex" && !("c0cd" in leido) ? r2(c.monto + monto("c0cd")) : c.monto;
     const docs = (c.rastro || []).reduce((t, r) => t + (Number(r.documentos) || 0), 0);
     const tol = c.esperado || c.id === "det" ? Math.max(toleranciaCredito, tolerancia) : c.base != null && c.tasa ? Math.max(tolerancia, docs) : tolerancia;
-    if (Math.abs(v - c.monto) > tol) dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: c.monto, portal: r2(v), diferencia: r2(v - c.monto) });
+    if (Math.abs(v - esperado) > tol) dif.push({ casilla: c.id, etiqueta: c.etiqueta, paquete: esperado, portal: r2(v), diferencia: r2(v - esperado), ...(esperado !== c.monto ? { nota: "cex + c0cd (#637 suma exentas y Transitorio 0 %)" } : {}) });
   }
   return dif;
 }

@@ -574,6 +574,24 @@ test("En diciembre el agente calcula el factor del año siguiente con las ventas
   assert.ok(!p.extra.distribucion || p.extra.distribucion.anio === "2025", "la del año anterior (2025) no tiene ventas en el simulado");
 });
 
+test("Error 29: #637 del portal suma exentas y Transitorio 0 %; el comparador contrasta cex contra cex + c0cd", () => {
+  const p = paquete150({ compania: "A", companiaId: 1, periodo: "2026-09", agregados: [
+    { impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 1000000, impuesto: 130000, documentos: 2 },
+    { impuestoId: 2, nombre: "13% c", tarifa: "13", tasa: 13, derecho: true, uso: "purchase", base: 200000, impuesto: 26000, documentos: 1 },
+    { impuestoId: 3, nombre: "exento c", tarifa: "ex", tasa: 0, derecho: false, uso: "purchase", base: 30000, impuesto: 0, documentos: 1 },
+    { impuestoId: 4, nombre: "Transitorio 0%", tarifa: "0cd", tasa: 0, derecho: true, uso: "purchase", base: 20000, impuesto: 0, documentos: 1 }
+  ], extra: {} });
+  const c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.cex, 30000); assert.equal(c.c0cd, 20000);
+  // el plugin lee #637 = 50 000 y lo reporta como cex: no es diferencia
+  assert.deepEqual(comparar(p, { cex: 50000 }), []);
+  // si de verdad difiere, la diferencia se calcula contra la suma y lo dice
+  const d = comparar(p, { cex: 53000 });
+  assert.equal(d.length, 1); assert.equal(d[0].paquete, 50000); assert.equal(d[0].diferencia, 3000); assert.match(d[0].nota, /c0cd/);
+  // si el plugin trae c0cd aparte, cada casilla se compara sola
+  assert.deepEqual(comparar(p, { cex: 30000, c0cd: 20000 }), []);
+});
+
 test("Errores 32 y 33: compras y ventas sin IVA sin clasificar se piden por tercero; con la regla en la ficha entran a su casilla, y un «exento» de Odoo se declara como diga la ficha", async () => {
   const inst = instancia();
   // una compra sin ningún impuesto a una gasolinera y otra a un condominio; una venta sin impuesto a un cliente
