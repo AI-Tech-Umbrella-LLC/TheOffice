@@ -69,6 +69,14 @@ export function clasificarImpuesto({ name = "", amount = null, amount_type = "pe
 // distribucion: { anio, total, partes: [{ tipo: "tarifa"|"pleno"|"sin", tasa, monto, share }] } con share en 0–1.
 // ventasSinIva: la ficha del cliente puede decir si sus ventas exentas (ex), no sujetas (0sd) o al 0 % (0cd)
 // dan derecho a crédito («con») o no («sin»); sin ficha vale lo que dice la tarifa de Hacienda.
+// Errores 32–33: la clase de una tarifa sin IVA elegida por el contador en la ficha (por proveedor o cliente):
+// «ex» exenta, «0sd» no sujeta / sin derecho, «0cd» con derecho pleno (art. 32), «exo» exoneración propia (compras).
+export const SIN_IVA = { ex: "ex", exenta: "ex", exento: "ex", "0sd": "0sd", "no-sujeta": "0sd", nosujeta: "0sd", "sin-derecho": "0sd", "0cd": "0cd", "con-derecho": "0cd", exportacion: "0cd", exo: "exo", exonerada: "exo", exonerado: "exo" };
+export function claseSinIva(valor, uso) {
+  const id = SIN_IVA[String(valor || "").toLowerCase().trim()]; if (!id) return null;
+  if (id === "exo") return uso === "purchase" ? { tarifa: "exo", tasa: 0, etiqueta: "Compras autorizadas sin impuesto (exoneración propia)", derecho: true, noAcreditable: false, uso, exonerado: true } : { tarifa: "ex", tasa: 0, etiqueta: TARIFAS["10"].etiqueta, derecho: false, noAcreditable: false, uso };
+  const t = POR_ID[id]; return { tarifa: t.id, tasa: 0, etiqueta: t.etiqueta, derecho: t.derecho, noAcreditable: false, uso };
+}
 export const derechoDe = (tarifa, ventasSinIva = {}) => (ventasSinIva && ventasSinIva[tarifa] ? ventasSinIva[tarifa] === "con" : Boolean(POR_ID[tarifa]?.derecho));
 export function distribucionDeVentas(agregados, anio = null, ventasSinIva = {}) {
   const partes = new Map();
@@ -83,6 +91,14 @@ export function distribucionDeVentas(agregados, anio = null, ventasSinIva = {}) 
   const lista = [...partes.values()].filter(x => x.monto > 0);
   const total = r2(lista.reduce((t, x) => t + x.monto, 0));
   return { anio, total, partes: lista.map(x => ({ ...x, monto: r2(x.monto), share: total > 0 ? x.monto / total : 0 })) };
+}
+// Error 34: las ventas del año anterior que el contador dicta en la ficha (cuando no están completas en Odoo):
+// { anio, porTarifa: { "13": …, "4": …, "2": …, "1": …, "05": …, "0cd": …, "ex": …, "0sd": … } } → la misma distribución.
+export function distribucionDeFicha(vaa, ventasSinIva = {}) {
+  if (!vaa || !vaa.porTarifa || typeof vaa.porTarifa !== "object") return null;
+  const agregados = Object.entries(vaa.porTarifa).filter(([t, m]) => POR_ID[t] && Number(m) > 0).map(([t, m]) => ({ uso: "sale", tarifa: t, base: Number(m), exoBase: 0 }));
+  const d = distribucionDeVentas(agregados, vaa.anio || null, ventasSinIva);
+  return d.total > 0 ? { ...d, fuente: "ficha" } : null;
 }
 // Tarifa de crédito que el portal aplica a una compra de tasa `t` según la distribución de ventas (en %).
 export function tarifaAplicada(t, distribucion) {
@@ -168,7 +184,7 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   // solo y la Oficina compara; el crédito rebajado nunca se digita.
   const propDelMes = ventasTotal > 0 ? r2(ventasConDerecho / ventasTotal * 100) : 100;
   const dist = extra.distribucion && extra.distribucion.total ? extra.distribucion : distribucionDeVentas(agregados, null, vsi);
-  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : "sin ventas conocidas";
+  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}${extra.distribucion.fuente === "ficha" ? " (ficha del cliente)" : ""}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : "sin ventas conocidas";
   const factorFijo = extra.proporcion != null ? r2(extra.proporcion) : extra.ficha && extra.ficha.factor != null ? r2(extra.ficha.factor) : null;
   let creditoEsperado = 0; const porTarifa = [];
   for (const t of ORDEN_TARIFAS) {
@@ -276,6 +292,36 @@ export function juezDeReglas(p) {
       if (v(x.anterior.debito, p.totales.debito) > 0.5 && Math.abs(p.totales.debito - x.anterior.debito) > 100000) ob("variacion", "alto", `El IVA cobrado cambió ${Math.round(v(x.anterior.debito, p.totales.debito) * 100)}% contra el mes anterior (₡${colones(x.anterior.debito)} → ₡${colones(p.totales.debito)}).`);
       if (v(x.anterior.credito, p.totales.soportado) > 0.5 && Math.abs(p.totales.soportado - x.anterior.credito) > 100000) ob("variacion", "alto", `El IVA pagado cambió ${Math.round(v(x.anterior.credito, p.totales.soportado) * 100)}% contra el mes anterior (₡${colones(x.anterior.credito)} → ₡${colones(p.totales.soportado)}).`);
     }
+    // Error 30: compras sin comprobante electrónico (sin clave): no entran al 150 y no dan crédito. Se avisa
+    // para que, si en realidad son facturas electrónicas con la clave sin registrar, se corrija en Odoo.
+    const csc = x.comprasSinComprobante;
+    if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito; van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
+    // Errores 34–36: lo que el portal pregunta y Odoo no sabe. La respuesta «¿Conoce a qué tipo de ventas destinó
+    // las compras?» sale de la ficha (la firma declara «No lo conozco»: compras no identificadas, prorrata); el plugin
+    // la fija siempre, nunca deja el valor por defecto del portal (Error 35). Las prácticas del contador se declaran.
+    if (x.destinoCompras === "si") ob("destino-compras", "alto", "La ficha dice que el cliente SÍ conoce a qué ventas destinó las compras: el portal pedirá repartir las compras identificadas por tipo de venta, cosa que la Oficina no calcula. Confirme antes de cargar.");
+    if (Number(x.ventasExentasFijas) > 0) ob("practica-contador", "info", `Práctica del contador según la ficha: se declaran ₡${colones(x.ventasExentasFijas)} de ventas exentas sin derecho a crédito que no salen de Odoo (para que el portal aplique la proporción). Van en la casilla ${(p.casillas.find(c => c.id === "vex") || {}).monto === Number(x.ventasExentasFijas) ? "vex" : "vex, sumadas a las de Odoo"}.`);
+    // Errores 32–33: compras o ventas sin IVA que en Odoo no dicen si son exentas, no sujetas, exoneradas o con
+    // derecho: no están en ninguna casilla hasta que el contador lo diga (regla por proveedor o cliente en la ficha).
+    const ssc = x.sinIvaSinClasificar || {};
+    for (const [uso, lista] of [["compras", ssc.compras || []], ["ventas", ssc.ventas || []]]) {
+      if (!lista.length) continue;
+      const total = lista.reduce((t, l) => t + l.base, 0);
+      ob(`sin-iva-sin-clasificar-${uso}`, "alto", `${lista.length} ${uso === "compras" ? "proveedor" : "cliente"}${lista.length === 1 ? "" : "es"} con ${uso} sin IVA sin clasificar (₡${colones(total)}): no están en ninguna casilla. Indique en la ficha si son exentas, no sujetas, con derecho a crédito${uso === "compras" ? " o con exoneración propia" : ""} (guardar_ficha_iva → sin_iva.${uso === "compras" ? "proveedores" : "clientes"}): ${lista.slice(0, 5).map(l => `${l.nombre}${l.cedula ? ` (${l.cedula})` : ""}: ₡${colones(l.base)} en ${l.documentos} doc.`).join("; ")}${lista.length > 5 ? "; …" : ""}.`);
+    }
+    // Error 27: ventas tomadas de asientos resumen (sin facturas): se dice cuáles; las que no tienen tarifa
+    // deducible frenan en rojo; si además hay facturas de venta, los asientos no entran y se avisa por si duplican.
+    const vpa = Array.isArray(x.ventasPorAsiento) ? x.ventasPorAsiento : [], vst = Array.isArray(x.ventasPorAsientoSinTarifa) ? x.ventasPorAsientoSinTarifa : [], vcf = Array.isArray(x.ventasPorAsientoConFacturas) ? x.ventasPorAsientoConFacturas : [];
+    if (vpa.length) ob("ventas-por-asiento", "alto", `Las ventas del periodo salen de ${vpa.length} asiento${vpa.length === 1 ? "" : "s"} del diario, no de facturas (${vpa.map(v => `${v.asiento}: ₡${colones(v.base)} al ${v.tasa} %`).join("; ")}). Confirme que el asiento es el resumen de ventas del mes y que no hay facturas sin registrar.`);
+    if (vst.length) ob("ventas-asiento-sin-tarifa", "critico", `${vst.length} asiento${vst.length === 1 ? "" : "s"} con ingresos del mes sin tarifa deducible (${vst.map(v => `${v.asiento}: ₡${colones(v.base)} de ingreso, ₡${colones(v.iva)} de IVA (${v.ratio} %)${v.siTodoAl13 ? `; si todo el IVA es al 13 %: ₡${colones(v.siTodoAl13.gravadas)} gravadas y ₡${colones(v.siTodoAl13.sinIva)} sin IVA` : ""}`).join("; ")}): esas ventas no están en las casillas. Indique cómo se reparten por tarifa (o corrija el asiento) antes de cargar.`);
+    if (vcf.length) ob("ventas-asiento-y-facturas", "alto", `Además de las facturas hay ${vcf.length} asiento${vcf.length === 1 ? "" : "s"} del diario con ingresos (₡${colones(vcf.reduce((t, v) => t + v.base, 0))}): no entran al 150 para no duplicar; revise si son ventas sin facturar.`);
+    const ajIva = Array.isArray(x.ajustesIva) ? x.ajustesIva : [];
+    if (ajIva.length) ob("ajustes-iva", "alto", `${ajIva.length} asiento${ajIva.length === 1 ? "" : "s"} manual${ajIva.length === 1 ? "" : "es"} del periodo tocan el IVA sin ser facturas (${ajIva.slice(0, 4).map(a => `${a.asiento}${a.ivaCredito ? `: crédito ${a.ivaCredito > 0 ? "+" : ""}₡${colones(a.ivaCredito)}` : ""}${a.ivaPagar ? `: por pagar ${a.ivaPagar > 0 ? "+" : ""}₡${colones(a.ivaPagar)}` : ""}`).join("; ")}): la declaración no los incluye; si son ajustes de IVA no acreditable, aplíquelos como ajuste antes de cargar.`);
+    // Error 31: una compra que pesa demasiado en el mes, o de una parte relacionada, se frena antes de tomarla como
+    // crédito: el contador decide si se declara (en un caso real, una sola factura del grupo era el 75 % de las
+    // compras y volteaba la declaración de impuesto a pagar a saldo a favor).
+    const inus = Array.isArray(x.comprasInusuales) ? x.comprasInusuales : [];
+    if (inus.length) ob("compra-inusual", "critico", `${inus.length} compra${inus.length === 1 ? "" : "s"} por confirmar antes de tomarla${inus.length === 1 ? "" : "s"} como crédito: ${inus.slice(0, 4).map(c => `${c.documento} de ${c.proveedor}, ₡${colones(c.base)} (${c.motivo})`).join("; ")}${inus.length > 4 ? "; …" : ""}. Si no se declara, apruebe con el ajuste correspondiente o excluya el documento en Odoo.`);
     // Error 28: cero ventas en facturas con compras o con ingresos del mes en asientos del diario (p. ej. un
     // asiento resumen de ventas): la Oficina no ve esas ventas y declararía saldo a favor. Se frena en rojo.
     const fuera = Number(x.ingresosFueraDeFacturas) || 0;

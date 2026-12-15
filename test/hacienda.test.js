@@ -40,6 +40,7 @@ function instancia() {
       ln(nc, [1], 100000), tl(nc, T13V, 13000),                       // nota de crédito: resta
       ln(c1, [2], 400000, { account_id: [600, "Gastos"] }), tl(c1, T13C, 52000),   // compra 13%
       ln(c2, [4], 100000, { account_id: [600, "Gastos"] }), tl(c2, TNA, 13000),    // no acreditable
+      ln(c3, [2], 50000, { account_id: [600, "Gastos"] }), tl(c3, T13C, 6500),      // sin clave (Error 30): no entra al 150, va al 270
       ln(vEne, [1], -100000), tl(vEne, T13V, -13000),                 // enero (mes anterior)
       { id: 900, company_id: C1, move_id: [c1.id, "x"], move_type: "in_invoice", date: "2026-02-12", parent_state: "posted", tax_ids: [], balance: 30000, tax_line_id: false, account_id: [601, "Multas no deducibles"] }
     ],
@@ -88,7 +89,9 @@ test("El agente arma las tres declaraciones desde Odoo y el juez marca lo que ha
   const p150 = r.paquetes.find(p => p.impuesto === "150"), p270 = r.paquetes.find(p => p.impuesto === "270"), p102 = r.paquetes.find(p => p.impuesto === "102");
   const c = Object.fromEntries(p150.casillas.map(x => [x.id, x.monto]));
   assert.equal(c.v13, 900000, "1 000 000 menos la nota de 100 000"); assert.equal(c.d13, 117000); assert.equal(c.vex, 200000);
-  assert.equal(c.c13, 500000); assert.equal(c.s13, 52000); assert.equal(c.sna, 13000);
+  assert.equal(c.c13, 500000, "la compra sin comprobante electrónico (50 000) no entra"); assert.equal(c.s13, 52000); assert.equal(c.sna, 13000);
+  assert.deepEqual({ ...p150.extra.comprasSinComprobante, ejemplos: undefined }, { documentos: 1, base: 50000, impuesto: 6500, ejemplos: undefined }, "Error 30: se aparta y se cuenta");
+  assert.ok(p150.juez.observaciones.some(o => o.regla === "sin-comprobante" && /50.000 de base/.test(o.texto) && /270/.test(o.texto)));
   assert.equal(p150.extra.borradores, 1);
   assert.deepEqual(p150.extra.anterior, { debito: 13000, credito: 0 });
   assert.equal(p150.juez.semaforo, "amarillo");
@@ -96,28 +99,80 @@ test("El agente arma las tres declaraciones desde Odoo y el juez marca lo que ha
   assert.ok(p150.juez.observaciones.some(o => o.regla === "variacion"), "117 000 contra 13 000 es más de 50 %");
   assert.equal(p270.totales.total, 50000); assert.equal(p270.filas[0].cedula, "3102000002");
   const c102 = Object.fromEntries(p102.casillas.map(x => [x.id, x.monto]));
-  assert.equal(c102.ing, 1200000, "acumulado del año: incluye enero"); assert.equal(c102.nd, 30000, "la cuenta «no deducible» se separa"); assert.equal(c102.gas, 500000);
+  assert.equal(c102.ing, 1200000, "acumulado del año: incluye enero"); assert.equal(c102.nd, 30000, "la cuenta «no deducible» se separa"); assert.equal(c102.gas, 550000, "la compra sin comprobante sí es gasto en renta");
   assert.equal(p102.porValidar, true);
   assert.equal(r.totales.declaraciones150, 1);
 });
 
-test("Error 28: una compañía con las ventas del mes en un asiento resumen (sin facturas) sale en rojo, no en amarillo", async () => {
+test("Errores 27 y 28: las ventas del mes en un asiento resumen entran al 150 con la tarifa deducida; sin tarifa deducible, rojo; con facturas además, se avisa", async () => {
   const datos = instancia();
-  const C2 = [2, "Compañía B"];
-  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003" });
-  datos["account.move"].push({ id: 50, company_id: C2, move_type: "entry", state: "posted", date: "2026-02-28", partner_id: false, e_key: false, amount_untaxed: 0, reversed_entry_id: false });
-  const asiento = (id, account_id, balance) => ({ id, company_id: C2, move_id: [50, "Registro de ingresos por ventas"], move_type: "entry", date: "2026-02-28", parent_state: "posted", tax_ids: [], balance, tax_line_id: false, account_id });
-  datos["account.move.line"].push(asiento(950, [700, "Ventas"], -800000), asiento(951, [210, "IVA por pagar"], -104000), asiento(952, [800, "Caja"], 904000));
-  datos["account.account"].push({ id: 800, name: "Caja", account_type: "asset_cash" });
+  const C2 = [2, "Compañía B"], C3 = [3, "Compañía C"];
+  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003" }, { id: 3, name: "Compañía C", vat: "3101000004" });
+  datos["account.account"].push({ id: 800, name: "Caja", account_type: "asset_cash" }, { id: 211, name: "IVA acreditable", account_type: "asset_current" }, { id: 602, name: "IVA no acreditable (gasto)", account_type: "expense" });
+  const asiento = (cia, move, nombre, id, account_id, balance) => ({ id, company_id: cia, move_id: [move, nombre], move_type: "entry", date: "2026-02-28", parent_state: "posted", tax_ids: [], balance, tax_line_id: false, account_id });
+  const mv = (cia, id, name) => ({ id, company_id: cia, move_type: "entry", state: "posted", date: "2026-02-28", partner_id: false, e_key: false, amount_untaxed: 0, reversed_entry_id: false, name });
+  // B: ventas del mes en un asiento resumen al 13 % (104 000 / 800 000) + un ajuste de IVA no acreditable
+  datos["account.move"].push(mv(C2, 50, "Registro de ingresos por ventas de febrero"), mv(C2, 51, "Ajuste de IVA no acreditable"));
+  datos["account.move.line"].push(asiento(C2, 50, "Registro de ingresos por ventas de febrero", 950, [700, "Ventas"], -800000), asiento(C2, 50, "Registro de ingresos por ventas de febrero", 951, [210, "IVA por pagar"], -104000), asiento(C2, 50, "Registro de ingresos por ventas de febrero", 952, [800, "Caja"], 904000),
+    asiento(C2, 51, "Ajuste de IVA no acreditable", 953, [211, "IVA acreditable"], -5000), asiento(C2, 51, "Ajuste de IVA no acreditable", 954, [602, "IVA no acreditable (gasto)"], 5000));
+  // C: ingresos en asiento con un IVA que no calza con ninguna tarifa (10 %)
+  datos["account.move"].push(mv(C3, 60, "Ventas de febrero"));
+  datos["account.move.line"].push(asiento(C3, 60, "Ventas de febrero", 960, [700, "Ventas"], -500000), asiento(C3, 60, "Ventas de febrero", 961, [210, "IVA por pagar"], -50000), asiento(C3, 60, "Ventas de febrero", 962, [800, "Caja"], 550000));
+  // Ceiba (con facturas) tiene además un asiento con ingresos: no entra, se avisa
+  datos["account.move"].push(mv(C1, 70, "Reclasificación de ingresos"));
+  datos["account.move.line"].push(asiento(C1, 70, "Reclasificación de ingresos", 970, [700, "Ventas"], -30000), asiento(C1, 70, "Reclasificación de ingresos", 971, [800, "Caja"], 30000));
   const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
   const pB = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 2);
   assert.ok(pB, "la compañía B tiene declaración 150 aunque no tenga facturas");
-  assert.equal(pB.extra.ingresosFueraDeFacturas, 800000, "solo la cuenta de ingreso, sin el IVA ni la caja");
-  assert.equal(pB.juez.semaforo, "rojo");
-  assert.ok(pB.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
-  assert.ok(!r.sinDeclaracion.some(x => x.companiaId === 2));
+  const cB = Object.fromEntries(pB.casillas.map(x => [x.id, x.monto]));
+  assert.equal(cB.v13, 800000, "Error 27: las ventas del asiento resumen entran al 13 %"); assert.equal(cB.d13, 104000);
+  assert.equal(pB.extra.ingresosFueraDeFacturas, 0, "ya reconocidas: no cuentan como ingresos fuera de facturas");
+  assert.deepEqual(pB.extra.ventasPorAsiento.map(v => [v.asiento, v.base, v.tarifa]), [["Registro de ingresos por ventas de febrero", 800000, "13"]]);
+  assert.equal(pB.juez.semaforo, "amarillo", "reconocidas con observación, no en rojo");
+  assert.ok(pB.juez.observaciones.some(o => o.regla === "ventas-por-asiento"));
+  assert.ok(!pB.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
+  assert.deepEqual(pB.extra.ajustesIva.map(a => [a.asiento, a.ivaCredito]), [["Ajuste de IVA no acreditable", -5000]]);
+  assert.ok(pB.juez.observaciones.some(o => o.regla === "ajustes-iva" && /no acreditable/.test(o.texto)));
+  const pC = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 3);
+  const cC = Object.fromEntries(pC.casillas.map(x => [x.id, x.monto]));
+  assert.ok(!cC.v13, "sin tarifa deducible, no se inventa una casilla");
+  assert.equal(pC.extra.ingresosFueraDeFacturas, 500000); assert.equal(pC.extra.ventasPorAsientoSinTarifa.length, 1);
+  assert.equal(pC.juez.semaforo, "rojo");
+  assert.ok(pC.juez.observaciones.some(o => o.regla === "ventas-asiento-sin-tarifa") && pC.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "Error 28 sigue frenando");
+  assert.deepEqual(pC.extra.ventasPorAsientoSinTarifa[0].siTodoAl13, { gravadas: 384615.38, sinIva: 115384.62 }, "propone el reparto si todo el IVA fuera al 13 %");
+  assert.ok(!r.sinDeclaracion.some(x => x.companiaId === 2 || x.companiaId === 3));
   const pA = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
+  const cA = Object.fromEntries(pA.casillas.map(x => [x.id, x.monto]));
+  assert.equal(cA.v13, 900000, "con facturas, el asiento no entra: no se duplica");
+  assert.ok(pA.juez.observaciones.some(o => o.regla === "ventas-asiento-y-facturas" && /30.000/.test(o.texto)));
   assert.ok(!pA.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "la compañía con facturas de venta no cambia");
+});
+
+test("Error 31: una compra de una compañía del grupo, o una sola factura que pesa la mitad del mes, se frena en rojo antes de tomarla como crédito", async () => {
+  const datos = instancia();
+  const C2 = [2, "Compañía B"];
+  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003", partner_id: [20, "Compañía B"] });
+  datos["res.company"][0].partner_id = [21, "Ceiba"];
+  datos["res.partner"].push({ id: 20, name: "Compañía B", vat: "3101000003" }, { id: 21, name: "Ceiba", vat: "3101000001" }, { id: 30, name: "Proveedor Grande", vat: "3102000009" });
+  // Ceiba compra ₡150 000 a la Compañía B (parte relacionada) y ₡5 000 000 a un proveedor que es el 88 % del mes
+  const mvP = (id, partner, extra = {}) => ({ id, company_id: C1, move_type: "in_invoice", state: "posted", date: "2026-02-20", invoice_date: "2026-02-20", partner_id: partner, e_key: "5" + String(id).padStart(49, "0"), amount_untaxed: 0, reversed_entry_id: false, name: `F-${id}`, ...extra });
+  const ln = (move, base, iva) => [
+    { id: 1000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: "in_invoice", date: move.date, parent_state: "posted", tax_ids: [2], balance: base, tax_line_id: false, account_id: [600, "Gastos"] },
+    { id: 2000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: "in_invoice", date: move.date, parent_state: "posted", tax_ids: [], balance: iva, tax_line_id: [2, "IVA 13% compras"], account_id: [210, "IVA"] }];
+  const rel = mvP(60, [20, "Compañía B"]), grande = mvP(61, [30, "Proveedor Grande"]);
+  datos["account.move"].push(rel, grande);
+  datos["account.move.line"].push(...ln(rel, 150000, 19500), ...ln(grande, 5000000, 650000));
+  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
+  const p = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
+  const inus = p.extra.comprasInusuales;
+  assert.deepEqual(inus.map(c => [c.documento, c.motivo]), [["F-61", "88 % de las compras del mes"], ["F-60", "parte relacionada (compañía del grupo)"]]);
+  assert.equal(p.juez.semaforo, "rojo");
+  assert.ok(p.juez.observaciones.some(o => o.regla === "compra-inusual" && /Proveedor Grande/.test(o.texto) && /Compañía B/.test(o.texto)));
+  // la compra normal de 400 000 (c1) no se marca: pesa menos de la mitad y no es del grupo
+  assert.ok(!inus.some(c => c.documento === "M4" || c.base === 400000));
+  // con el umbral más alto, la grande deja de marcarse; la relacionada sigue
+  const r2 = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02", HACIENDA_COMPRA_INUSUAL_PCT: "95" }, log: () => {} });
+  assert.deepEqual(r2.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1).extra.comprasInusuales.map(c => c.documento), ["F-60"]);
 });
 
 test("Exoneraciones (TecnoDEM): la venta a zona franca sale de la tarifa y va a «autorizadas sin impuesto»; el débito cuadra; la exoneración vencida frena", async () => {
@@ -535,4 +590,80 @@ test("Error 29: #637 del portal suma exentas y Transitorio 0 %; el comparador co
   assert.equal(d.length, 1); assert.equal(d[0].paquete, 50000); assert.equal(d[0].diferencia, 3000); assert.match(d[0].nota, /c0cd/);
   // si el plugin trae c0cd aparte, cada casilla se compara sola
   assert.deepEqual(comparar(p, { cex: 30000, c0cd: 20000 }), []);
+});
+
+test("Errores 32 y 33: compras y ventas sin IVA sin clasificar se piden por tercero; con la regla en la ficha entran a su casilla, y un «exento» de Odoo se declara como diga la ficha", async () => {
+  const inst = instancia();
+  // una compra sin ningún impuesto a una gasolinera y otra a un condominio; una venta sin impuesto a un cliente
+  inst["res.partner"].push({ id: 40, name: "Gasolinera", vat: "3101000040" }, { id: 41, name: "Condominio", vat: "3101000041" }, { id: 42, name: "Cliente sin IVA", vat: "3101000042" });
+  const mv = (id, tipo, partner) => ({ id, company_id: C1, move_type: tipo, state: "posted", date: "2026-02-22", invoice_date: "2026-02-22", partner_id: partner, e_key: "5" + String(id).padStart(49, "0"), amount_untaxed: 0, reversed_entry_id: false, name: `D-${id}` });
+  const ln = (move, balance, account = [600, "Gastos"]) => ({ id: 3000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: move.move_type, date: move.date, parent_state: "posted", tax_ids: [], balance, tax_line_id: false, partner_id: move.partner_id, account_id: account, display_type: "product" });
+  const gas = mv(80, "in_invoice", [40, "Gasolinera"]), condo = mv(81, "in_invoice", [41, "Condominio"]), vta = mv(82, "out_invoice", [42, "Cliente sin IVA"]);
+  inst["account.move"].push(gas, condo, vta);
+  inst["account.move.line"].push(ln(gas, 120000), ln(condo, 80000), ln(vta, -300000, [700, "Ventas"]),
+    // la contrapartida (cuenta por pagar) no cuenta
+    { id: 3999, company_id: C1, move_id: [80, "D-80"], move_type: "in_invoice", date: "2026-02-22", parent_state: "posted", tax_ids: [], balance: -120000, tax_line_id: false, partner_id: [40, "Gasolinera"], account_id: [2100, "Proveedores"], display_type: "payment_term" });
+  inst["account.account"].push({ id: 2100, name: "Proveedores", account_type: "liability_payable" });
+  // la venta exenta de v2 (200 000) es a un cliente que el contador declara como «no sujeta»
+  inst["account.move"].find(m => m.id === 2).partner_id = [42, "Cliente sin IVA"];
+  inst["account.move.line"].filter(l => l.move_id && l.move_id[0] === 2).forEach(l => { l.partner_id = [42, "Cliente sin IVA"]; });
+  const raiz = mkdtempSync(join(tmpdir(), "hacienda-")); writeFileSync(join(raiz, "sim.json"), JSON.stringify(inst)); mkdirSync(join(raiz, "data"), { recursive: true });
+  writeFileSync(join(raiz, "data", "companias.json"), JSON.stringify(inst["res.company"].map(c => ({ id: c.id, name: c.name }))));
+  const db = new BaseDeDatos(":memory:"), cfg = { ODOO_SIMULADO: "sim.json", HACIENDA_MES: "2026-02" }, corridas = new Corridas({ db, cfg, raiz, raizProyecto: RAIZ });
+  await corridas.correr("hacienda");
+  const leer = () => { const row = db.declaraciones({ impuesto: "150" }).find(x => x.compania_id === 1); return { ...row.paquete, juez: row.juez }; };
+  let p = leer();
+  // (la multa no deducible de c1, sin impuesto, también cuenta: toma el tercero del documento)
+  assert.deepEqual(p.extra.sinIvaSinClasificar.compras.map(c => [c.nombre, c.cedula, c.base, c.documentos]), [["Gasolinera", "3101000040", 120000, 1], ["Condominio", "3101000041", 80000, 1], ["Proveedor Uno", "3102000002", 30000, 1]]);
+  assert.deepEqual(p.extra.sinIvaSinClasificar.ventas.map(c => [c.nombre, c.base]), [["Cliente sin IVA", 300000]]);
+  assert.ok(p.juez.observaciones.some(o => o.regla === "sin-iva-sin-clasificar-compras" && /Gasolinera/.test(o.texto)));
+  assert.ok(p.juez.observaciones.some(o => o.regla === "sin-iva-sin-clasificar-ventas"));
+  let c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.cex || 0, 0, "sin regla, no entran a ninguna casilla"); assert.equal(c.vex, 200000, "la exenta de Odoo sigue como exenta");
+  // el contador decide: gasolinera exenta, condominio no sujeto, el cliente sin IVA vende «no sujeto» (también su «exento» de Odoo)
+  const companias = inst["res.company"].map(x => ({ id: x.id, name: x.name }));
+  const mal = hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "3101000040": "gravada" } } }, quien: "victor", companias });
+  assert.match(mal.error, /sin_iva\.proveedores/);
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "3-101-000040": "exenta", "41": "0sd", "10": "0sd" }, clientes: { "3101000042": "no-sujeta" } } }, quien: "victor", companias });
+  assert.deepEqual(f.ficha.particularidades.sinIva, { proveedores: { "3101000040": "ex", "41": "0sd", "10": "0sd" }, clientes: { "3101000042": "0sd" } });
+  await corridas.correr("hacienda");
+  p = leer();
+  c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.cex, 120000, "la gasolinera entra como compra exenta");
+  assert.equal(p.extra.sinIvaSinClasificar.compras.length, 0); assert.equal(p.extra.sinIvaSinClasificar.ventas.length, 0);
+  assert.equal(c.v0sd, 500000, "Error 33: la venta sin impuesto (300 000) y la «exenta» de Odoo (200 000) del cliente van como no sujetas");
+  assert.equal(c.vex || 0, 0);
+  assert.ok(!p.juez.observaciones.some(o => /sin-iva-sin-clasificar/.test(o.regla)));
+  // borrar una regla
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "41": "" } } }, quien: "victor", companias });
+  assert.deepEqual(db.fichaIva(1).particularidades.sinIva.proveedores, { "3101000040": "ex", "10": "0sd" });
+});
+
+test("Errores 34, 35 y 36: la ficha trae las ventas del año anterior por tarifa, la respuesta sobre el destino de las compras y las ventas exentas fijas del contador", async () => {
+  const companias = [{ id: 1, name: "Ceiba" }];
+  const db = new BaseDeDatos(":memory:");
+  const mal = hacienda.guardarFicha({ db, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": 1000, "7": 5 } } }, quien: "v", companias });
+  assert.match(mal.error, /por_tarifa/);
+  assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { destino_compras: "tal vez" }, quien: "v", companias }).error, /destino_compras/);
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": "6.000.000", ex: 4000000, "0sd": 0 } }, destino_compras: "no", ventas_exentas_fijas: 100 }, quien: "victor", companias });
+  assert.deepEqual(f.ficha.particularidades, { ventasAnioAnterior: { anio: "2025", porTarifa: { "13": 6000000, ex: 4000000 } }, destinoCompras: "no", ventasExentasFijas: 100 });
+  // el agente usa esa distribución (60 % gravado, 40 % sin derecho → prorrata 60 %) aunque Odoo no tenga 2025, y agrega las exentas fijas
+  const { corridas, db: db2 } = servicio();
+  hacienda.guardarFicha({ db: db2, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": 6000000, ex: 4000000 } }, destino_compras: "no", ventas_exentas_fijas: 100 }, quien: "victor", companias });
+  await corridas.correr("hacienda");
+  const row = db2.declaraciones({ impuesto: "150" }).find(x => x.compania_id === 1), p = { ...row.paquete, juez: row.juez };
+  const c = Object.fromEntries(p.casillas.map(x => [x.id, x]));
+  assert.equal(p.extra.distribucionUsada.anio, "2025"); assert.equal(p.extra.distribucionUsada.fuente, "ficha"); assert.match(p.extra.fuenteDistribucion, /ficha del cliente/);
+  assert.equal(c.prop.monto, 60, "prorrata con las ventas de 2025 que dictó el contador");
+  assert.equal(c.vex.monto, 200100, "las exentas de Odoo (200 000) más las ₡100 fijas del contador");
+  assert.equal(p.extra.destinoCompras, "no");
+  assert.ok(p.juez.observaciones.some(o => o.regla === "practica-contador" && /100/.test(o.texto)));
+  assert.ok(!p.juez.observaciones.some(o => o.regla === "destino-compras"));
+  hacienda.guardarFicha({ db: db2, companiaId: 1, datos: { destino_compras: "si", ventas_exentas_fijas: 0, ventas_anio_anterior: null }, quien: "victor", companias });
+  const f2 = db2.fichaIva(1).particularidades;
+  assert.equal(f2.destinoCompras, "si"); assert.equal(f2.ventasExentasFijas, null); assert.equal(f2.ventasAnioAnterior, null);
+  await corridas.correr("hacienda");
+  const row2 = db2.declaraciones({ impuesto: "150" }).find(x => x.compania_id === 1);
+  assert.ok(row2.juez.observaciones.some(o => o.regla === "destino-compras"));
+  assert.equal(Object.fromEntries(row2.paquete.casillas.map(x => [x.id, x.monto])).vex, 200000);
 });

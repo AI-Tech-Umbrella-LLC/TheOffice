@@ -72,6 +72,7 @@ gasto** (#937).
 
 | Casilla | Campo del portal |
 | --- | --- |
+| (pregunta) **¿Conoce a qué tipo de ventas destinó las compras?** | Se fija **siempre** con `extra.destinoCompras` del paquete (`no` → «No lo conozco», que es como declara la firma: compras no identificadas, el portal aplica la proporción; `si` → «Sí lo conozco», solo si la ficha lo dice). Nunca dejar el valor que el portal trae por defecto: en una rectificación aparece «Sí lo conozco» aunque lo presentado fue «No» y el portal exige repartir compras (Error 35) |
 | `prop` | **No se escribe.** Es el factor que la Oficina espera (según la ficha del cliente o las ventas del año anterior). Releer la «Tarifa de IVA aplicada» de cada tarifa con compras e incluirla en `campos` como `prop` (en %, la del 13 % ÷ 13 × 100 si hay varias) para que la Oficina compare |
 | `sna` | No tiene campo propio: el IVA no acreditable no se digita como compra con IVA. Si `sna` > 0, anotarlo en `notas` |
 | `cf` | Suma de «Crédito fiscal por compras al X%» = **Elemento-934** en la sección 5: releer; se compara con tolerancia de ₡5 |
@@ -98,6 +99,15 @@ lo aplica al presentar. `saf`, `pagar` y `favor` del paquete son **control**: no
 de que la persona presente, leer en la Cuenta Tributaria el saldo a favor que quedó y pasarlo en
 `registrar_presentacion` (`saldoCuentaTributaria`), junto con el impuesto del periodo, las
 retenciones de tarjeta y lo pagado: así la Oficina mantiene el libro de saldos del cliente.
+
+## Rectificaciones (Error 38)
+
+Una rectificación en el OVi **no tiene «Guardar borrador»**: solo «Presentar» o «Cancelar». El plugin no puede dejarla
+guardada: la digita, relee cada casilla, llama `registrar_carga` con `borradorGuardado: false` y la nota
+«rectificación digitada, sin guardar», y sale con **Cancelar**. Además el formulario abre **prellenado con lo
+presentado**: comparar sin redigitar no prueba nada; para comparar hay que digitar desde cero (o usar «Consultar
+declaración» para leer lo presentado). Cada campo de selección (la pregunta de arriba, «No lo utilizaré» del pago
+diferido, «requiero usar créditos») se fija según la ficha, nunca se confía en el valor por defecto.
 
 ## Modo comparación (piloto en paralelo)
 
