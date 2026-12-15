@@ -129,7 +129,7 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
       if (typeof v !== "object" || !v.por_tarifa || typeof v.por_tarifa !== "object") return { error: "ventas_anio_anterior: { anio: AAAA, por_tarifa: { '13': colones, '4': …, 'ex': …, '0sd': …, '0cd': … } }." };
       if (v.anio && !/^\d{4}$/.test(String(v.anio))) return { error: "ventas_anio_anterior.anio: AAAA." };
       const porTarifa = {};
-      for (const [t, m] of Object.entries(v.por_tarifa)) { const id = String(t).replace(/^v/, ""); if (!TARIFAS_IDS.has(id)) return { error: `ventas_anio_anterior.por_tarifa: tarifas 13, 4, 2, 1, 05, 0cd, ex, 0sd (vino «${t}»).` }; const n = Number(String(m).replace(/\./g, "").replace(",", ".")); if (!Number.isFinite(n) || n < 0) return { error: `ventas_anio_anterior.por_tarifa.${t}: colones, cero o más.` }; if (n > 0) porTarifa[id] = n; }
+      for (const [t, m] of Object.entries(v.por_tarifa)) { const id = String(t).replace(/^v/, ""); if (!TARIFAS_IDS.has(id)) return { error: `ventas_anio_anterior.por_tarifa: tarifas 13, 4, 2, 1, 05, 0cd, ex, 0sd (vino «${t}»).` }; const n = leerMonto(m); if (!Number.isFinite(n) || n < 0) return { error: `ventas_anio_anterior.por_tarifa.${t}: colones, cero o más.` }; if (n > 0) porTarifa[id] = n; }
       limpio.particularidades = { ...partic(), ventasAnioAnterior: { anio: v.anio ? String(v.anio) : null, porTarifa } };
     }
   }
@@ -139,11 +139,11 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     limpio.particularidades = { ...partic(), destinoCompras: v ? (v === "no" ? "no" : "si") : null };
   }
   if ("ventas_exentas_fijas" in d) {
-    const n = d.ventas_exentas_fijas == null || d.ventas_exentas_fijas === "" ? 0 : Number(String(d.ventas_exentas_fijas).replace(/\./g, "").replace(",", "."));
+    const n = d.ventas_exentas_fijas == null || d.ventas_exentas_fijas === "" ? 0 : leerMonto(d.ventas_exentas_fijas);
     if (!Number.isFinite(n) || n < 0) return { error: "ventas_exentas_fijas: colones, cero o más (0 = ninguna)." };
     limpio.particularidades = { ...partic(), ventasExentasFijas: n || null };
   }
-  if ("saldo_favor" in d) { const n = Number(String(d.saldo_favor ?? 0).replace(/\./g, "").replace(",", ".")); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
+  if ("saldo_favor" in d) { const n = leerMonto(d.saldo_favor ?? 0); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
   if ("saldo_fuente" in d) limpio.saldo_fuente = String(d.saldo_fuente || "").slice(0, 200) || null;
   if ("notas" in d) limpio.notas = String(d.notas || "").slice(0, 2000) || null;
@@ -263,7 +263,7 @@ export function registrarPresentacion({ db, id, cuerpo, quien }) {
   if (!numero) return { error: "Falta el número de la declaración que dio el portal.", codigo: 400 };
   if (!db.presentarDeclaracion(id, { numero: numero.slice(0, 60), fecha: cuerpo.fecha || null }, quien)) return { error: "Solo se registra como presentada una declaración aprobada.", codigo: 409 };
   const d = db.declaracion(id);
-  const num = k => (cuerpo[k] == null || cuerpo[k] === "" ? null : Number(String(cuerpo[k]).replace(/\./g, "").replace(",", ".")));
+  const num = k => (cuerpo[k] == null || cuerpo[k] === "" ? null : leerMonto(cuerpo[k]));
   const detalle = { numero, fecha: cuerpo.fecha || new Date().toISOString(), quien, impuestoPeriodo: num("impuestoPeriodo"), saldoFavorPeriodo: num("saldoFavorPeriodo"), saldoCuentaTributaria: num("saldoCuentaTributaria"), retenciones: num("retenciones"), montoPagar: num("montoPagar"), montoPagado: num("montoPagado"), pagadoEn: cuerpo.pagadoEn || null, acuse: cuerpo.acuse || null, notas: String(cuerpo.notas || "").slice(0, 1000) };
   const avisos = [];
   const esperado = d.paquete.totales;

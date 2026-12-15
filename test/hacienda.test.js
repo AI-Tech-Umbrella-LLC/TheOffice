@@ -667,3 +667,16 @@ test("Errores 34, 35 y 36: la ficha trae las ventas del año anterior por tarifa
   assert.ok(row2.juez.observaciones.some(o => o.regla === "destino-compras"));
   assert.equal(Object.fromEntries(row2.paquete.casillas.map(x => [x.id, x.monto])).vex, 200000);
 });
+
+test("La ficha de IVA guarda los montos con decimales tal cual, vengan como número o escritos a la tica o a la inglesa", () => {
+  const companias = [{ id: 1, name: "Ceiba" }];
+  const db = new BaseDeDatos(":memory:");
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": 1500000.75, ex: "2.000.000,50", "0sd": "1,250,000.25" } }, ventas_exentas_fijas: 100.5, saldo_favor: 1234.56 }, quien: "victor", companias });
+  assert.deepEqual(f.ficha.particularidades.ventasAnioAnterior.porTarifa, { "13": 1500000.75, ex: 2000000.5, "0sd": 1250000.25 });
+  assert.equal(f.ficha.particularidades.ventasExentasFijas, 100.5);
+  assert.equal(db.fichaIva(1).saldo_favor, 1234.56);
+  // el separador de miles a la tica se sigue leyendo como miles
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { saldo_favor: "1.500.000" }, quien: "victor", companias });
+  assert.equal(db.fichaIva(1).saldo_favor, 1500000);
+  assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { saldo_favor: "-5" }, quien: "victor", companias }).error, /saldo_favor/);
+});
