@@ -104,22 +104,47 @@ test("El agente arma las tres declaraciones desde Odoo y el juez marca lo que ha
   assert.equal(r.totales.declaraciones150, 1);
 });
 
-test("Error 28: una compañía con las ventas del mes en un asiento resumen (sin facturas) sale en rojo, no en amarillo", async () => {
+test("Errores 27 y 28: las ventas del mes en un asiento resumen entran al 150 con la tarifa deducida; sin tarifa deducible, rojo; con facturas además, se avisa", async () => {
   const datos = instancia();
-  const C2 = [2, "Compañía B"];
-  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003" });
-  datos["account.move"].push({ id: 50, company_id: C2, move_type: "entry", state: "posted", date: "2026-02-28", partner_id: false, e_key: false, amount_untaxed: 0, reversed_entry_id: false });
-  const asiento = (id, account_id, balance) => ({ id, company_id: C2, move_id: [50, "Registro de ingresos por ventas"], move_type: "entry", date: "2026-02-28", parent_state: "posted", tax_ids: [], balance, tax_line_id: false, account_id });
-  datos["account.move.line"].push(asiento(950, [700, "Ventas"], -800000), asiento(951, [210, "IVA por pagar"], -104000), asiento(952, [800, "Caja"], 904000));
-  datos["account.account"].push({ id: 800, name: "Caja", account_type: "asset_cash" });
+  const C2 = [2, "Compañía B"], C3 = [3, "Compañía C"];
+  datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003" }, { id: 3, name: "Compañía C", vat: "3101000004" });
+  datos["account.account"].push({ id: 800, name: "Caja", account_type: "asset_cash" }, { id: 211, name: "IVA acreditable", account_type: "asset_current" }, { id: 602, name: "IVA no acreditable (gasto)", account_type: "expense" });
+  const asiento = (cia, move, nombre, id, account_id, balance) => ({ id, company_id: cia, move_id: [move, nombre], move_type: "entry", date: "2026-02-28", parent_state: "posted", tax_ids: [], balance, tax_line_id: false, account_id });
+  const mv = (cia, id, name) => ({ id, company_id: cia, move_type: "entry", state: "posted", date: "2026-02-28", partner_id: false, e_key: false, amount_untaxed: 0, reversed_entry_id: false, name });
+  // B: ventas del mes en un asiento resumen al 13 % (104 000 / 800 000) + un ajuste de IVA no acreditable
+  datos["account.move"].push(mv(C2, 50, "Registro de ingresos por ventas de febrero"), mv(C2, 51, "Ajuste de IVA no acreditable"));
+  datos["account.move.line"].push(asiento(C2, 50, "Registro de ingresos por ventas de febrero", 950, [700, "Ventas"], -800000), asiento(C2, 50, "Registro de ingresos por ventas de febrero", 951, [210, "IVA por pagar"], -104000), asiento(C2, 50, "Registro de ingresos por ventas de febrero", 952, [800, "Caja"], 904000),
+    asiento(C2, 51, "Ajuste de IVA no acreditable", 953, [211, "IVA acreditable"], -5000), asiento(C2, 51, "Ajuste de IVA no acreditable", 954, [602, "IVA no acreditable (gasto)"], 5000));
+  // C: ingresos en asiento con un IVA que no calza con ninguna tarifa (10 %)
+  datos["account.move"].push(mv(C3, 60, "Ventas de febrero"));
+  datos["account.move.line"].push(asiento(C3, 60, "Ventas de febrero", 960, [700, "Ventas"], -500000), asiento(C3, 60, "Ventas de febrero", 961, [210, "IVA por pagar"], -50000), asiento(C3, 60, "Ventas de febrero", 962, [800, "Caja"], 550000));
+  // Ceiba (con facturas) tiene además un asiento con ingresos: no entra, se avisa
+  datos["account.move"].push(mv(C1, 70, "Reclasificación de ingresos"));
+  datos["account.move.line"].push(asiento(C1, 70, "Reclasificación de ingresos", 970, [700, "Ventas"], -30000), asiento(C1, 70, "Reclasificación de ingresos", 971, [800, "Caja"], 30000));
   const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
   const pB = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 2);
   assert.ok(pB, "la compañía B tiene declaración 150 aunque no tenga facturas");
-  assert.equal(pB.extra.ingresosFueraDeFacturas, 800000, "solo la cuenta de ingreso, sin el IVA ni la caja");
-  assert.equal(pB.juez.semaforo, "rojo");
-  assert.ok(pB.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
-  assert.ok(!r.sinDeclaracion.some(x => x.companiaId === 2));
+  const cB = Object.fromEntries(pB.casillas.map(x => [x.id, x.monto]));
+  assert.equal(cB.v13, 800000, "Error 27: las ventas del asiento resumen entran al 13 %"); assert.equal(cB.d13, 104000);
+  assert.equal(pB.extra.ingresosFueraDeFacturas, 0, "ya reconocidas: no cuentan como ingresos fuera de facturas");
+  assert.deepEqual(pB.extra.ventasPorAsiento.map(v => [v.asiento, v.base, v.tarifa]), [["Registro de ingresos por ventas de febrero", 800000, "13"]]);
+  assert.equal(pB.juez.semaforo, "amarillo", "reconocidas con observación, no en rojo");
+  assert.ok(pB.juez.observaciones.some(o => o.regla === "ventas-por-asiento"));
+  assert.ok(!pB.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"));
+  assert.deepEqual(pB.extra.ajustesIva.map(a => [a.asiento, a.ivaCredito]), [["Ajuste de IVA no acreditable", -5000]]);
+  assert.ok(pB.juez.observaciones.some(o => o.regla === "ajustes-iva" && /no acreditable/.test(o.texto)));
+  const pC = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 3);
+  const cC = Object.fromEntries(pC.casillas.map(x => [x.id, x.monto]));
+  assert.ok(!cC.v13, "sin tarifa deducible, no se inventa una casilla");
+  assert.equal(pC.extra.ingresosFueraDeFacturas, 500000); assert.equal(pC.extra.ventasPorAsientoSinTarifa.length, 1);
+  assert.equal(pC.juez.semaforo, "rojo");
+  assert.ok(pC.juez.observaciones.some(o => o.regla === "ventas-asiento-sin-tarifa") && pC.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "Error 28 sigue frenando");
+  assert.deepEqual(pC.extra.ventasPorAsientoSinTarifa[0].siTodoAl13, { gravadas: 384615.38, sinIva: 115384.62 }, "propone el reparto si todo el IVA fuera al 13 %");
+  assert.ok(!r.sinDeclaracion.some(x => x.companiaId === 2 || x.companiaId === 3));
   const pA = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
+  const cA = Object.fromEntries(pA.casillas.map(x => [x.id, x.monto]));
+  assert.equal(cA.v13, 900000, "con facturas, el asiento no entra: no se duplica");
+  assert.ok(pA.juez.observaciones.some(o => o.regla === "ventas-asiento-y-facturas" && /30.000/.test(o.texto)));
   assert.ok(!pA.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "la compañía con facturas de venta no cambia");
 });
 
