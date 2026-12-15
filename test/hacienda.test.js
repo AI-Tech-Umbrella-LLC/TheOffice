@@ -620,3 +620,32 @@ test("Errores 32 y 33: compras y ventas sin IVA sin clasificar se piden por terc
   hacienda.guardarFicha({ db, companiaId: 1, datos: { sin_iva: { proveedores: { "41": "" } } }, quien: "victor", companias });
   assert.deepEqual(db.fichaIva(1).particularidades.sinIva.proveedores, { "3101000040": "ex", "10": "0sd" });
 });
+
+test("Errores 34, 35 y 36: la ficha trae las ventas del año anterior por tarifa, la respuesta sobre el destino de las compras y las ventas exentas fijas del contador", async () => {
+  const companias = [{ id: 1, name: "Ceiba" }];
+  const db = new BaseDeDatos(":memory:");
+  const mal = hacienda.guardarFicha({ db, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": 1000, "7": 5 } } }, quien: "v", companias });
+  assert.match(mal.error, /por_tarifa/);
+  assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { destino_compras: "tal vez" }, quien: "v", companias }).error, /destino_compras/);
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": "6.000.000", ex: 4000000, "0sd": 0 } }, destino_compras: "no", ventas_exentas_fijas: 100 }, quien: "victor", companias });
+  assert.deepEqual(f.ficha.particularidades, { ventasAnioAnterior: { anio: "2025", porTarifa: { "13": 6000000, ex: 4000000 } }, destinoCompras: "no", ventasExentasFijas: 100 });
+  // el agente usa esa distribución (60 % gravado, 40 % sin derecho → prorrata 60 %) aunque Odoo no tenga 2025, y agrega las exentas fijas
+  const { corridas, db: db2 } = servicio();
+  hacienda.guardarFicha({ db: db2, companiaId: 1, datos: { ventas_anio_anterior: { anio: "2025", por_tarifa: { "13": 6000000, ex: 4000000 } }, destino_compras: "no", ventas_exentas_fijas: 100 }, quien: "victor", companias });
+  await corridas.correr("hacienda");
+  const row = db2.declaraciones({ impuesto: "150" }).find(x => x.compania_id === 1), p = { ...row.paquete, juez: row.juez };
+  const c = Object.fromEntries(p.casillas.map(x => [x.id, x]));
+  assert.equal(p.extra.distribucionUsada.anio, "2025"); assert.equal(p.extra.distribucionUsada.fuente, "ficha"); assert.match(p.extra.fuenteDistribucion, /ficha del cliente/);
+  assert.equal(c.prop.monto, 60, "prorrata con las ventas de 2025 que dictó el contador");
+  assert.equal(c.vex.monto, 200100, "las exentas de Odoo (200 000) más las ₡100 fijas del contador");
+  assert.equal(p.extra.destinoCompras, "no");
+  assert.ok(p.juez.observaciones.some(o => o.regla === "practica-contador" && /100/.test(o.texto)));
+  assert.ok(!p.juez.observaciones.some(o => o.regla === "destino-compras"));
+  hacienda.guardarFicha({ db: db2, companiaId: 1, datos: { destino_compras: "si", ventas_exentas_fijas: 0, ventas_anio_anterior: null }, quien: "victor", companias });
+  const f2 = db2.fichaIva(1).particularidades;
+  assert.equal(f2.destinoCompras, "si"); assert.equal(f2.ventasExentasFijas, null); assert.equal(f2.ventasAnioAnterior, null);
+  await corridas.correr("hacienda");
+  const row2 = db2.declaraciones({ impuesto: "150" }).find(x => x.compania_id === 1);
+  assert.ok(row2.juez.observaciones.some(o => o.regla === "destino-compras"));
+  assert.equal(Object.fromEntries(row2.paquete.casillas.map(x => [x.id, x.monto])).vex, 200000);
+});

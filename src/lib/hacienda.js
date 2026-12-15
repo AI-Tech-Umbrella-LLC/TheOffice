@@ -92,6 +92,14 @@ export function distribucionDeVentas(agregados, anio = null, ventasSinIva = {}) 
   const total = r2(lista.reduce((t, x) => t + x.monto, 0));
   return { anio, total, partes: lista.map(x => ({ ...x, monto: r2(x.monto), share: total > 0 ? x.monto / total : 0 })) };
 }
+// Error 34: las ventas del año anterior que el contador dicta en la ficha (cuando no están completas en Odoo):
+// { anio, porTarifa: { "13": …, "4": …, "2": …, "1": …, "05": …, "0cd": …, "ex": …, "0sd": … } } → la misma distribución.
+export function distribucionDeFicha(vaa, ventasSinIva = {}) {
+  if (!vaa || !vaa.porTarifa || typeof vaa.porTarifa !== "object") return null;
+  const agregados = Object.entries(vaa.porTarifa).filter(([t, m]) => POR_ID[t] && Number(m) > 0).map(([t, m]) => ({ uso: "sale", tarifa: t, base: Number(m), exoBase: 0 }));
+  const d = distribucionDeVentas(agregados, vaa.anio || null, ventasSinIva);
+  return d.total > 0 ? { ...d, fuente: "ficha" } : null;
+}
 // Tarifa de crédito que el portal aplica a una compra de tasa `t` según la distribución de ventas (en %).
 export function tarifaAplicada(t, distribucion) {
   if (!distribucion || !distribucion.total) return t;        // sin ventas conocidas: la tarifa de la compra (la Oficina lo avisa aparte)
@@ -176,7 +184,7 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   // solo y la Oficina compara; el crédito rebajado nunca se digita.
   const propDelMes = ventasTotal > 0 ? r2(ventasConDerecho / ventasTotal * 100) : 100;
   const dist = extra.distribucion && extra.distribucion.total ? extra.distribucion : distribucionDeVentas(agregados, null, vsi);
-  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : "sin ventas conocidas";
+  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}${extra.distribucion.fuente === "ficha" ? " (ficha del cliente)" : ""}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : "sin ventas conocidas";
   const factorFijo = extra.proporcion != null ? r2(extra.proporcion) : extra.ficha && extra.ficha.factor != null ? r2(extra.ficha.factor) : null;
   let creditoEsperado = 0; const porTarifa = [];
   for (const t of ORDEN_TARIFAS) {
@@ -288,6 +296,11 @@ export function juezDeReglas(p) {
     // para que, si en realidad son facturas electrónicas con la clave sin registrar, se corrija en Odoo.
     const csc = x.comprasSinComprobante;
     if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito; van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
+    // Errores 34–36: lo que el portal pregunta y Odoo no sabe. La respuesta «¿Conoce a qué tipo de ventas destinó
+    // las compras?» sale de la ficha (la firma declara «No lo conozco»: compras no identificadas, prorrata); el plugin
+    // la fija siempre, nunca deja el valor por defecto del portal (Error 35). Las prácticas del contador se declaran.
+    if (x.destinoCompras === "si") ob("destino-compras", "alto", "La ficha dice que el cliente SÍ conoce a qué ventas destinó las compras: el portal pedirá repartir las compras identificadas por tipo de venta, cosa que la Oficina no calcula. Confirme antes de cargar.");
+    if (Number(x.ventasExentasFijas) > 0) ob("practica-contador", "info", `Práctica del contador según la ficha: se declaran ₡${colones(x.ventasExentasFijas)} de ventas exentas sin derecho a crédito que no salen de Odoo (para que el portal aplique la proporción). Van en la casilla ${(p.casillas.find(c => c.id === "vex") || {}).monto === Number(x.ventasExentasFijas) ? "vex" : "vex, sumadas a las de Odoo"}.`);
     // Errores 32–33: compras o ventas sin IVA que en Odoo no dicen si son exentas, no sujetas, exoneradas o con
     // derecho: no están en ninguna casilla hasta que el contador lo diga (regla por proveedor o cliente en la ficha).
     const ssc = x.sinIvaSinClasificar || {};

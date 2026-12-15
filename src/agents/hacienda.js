@@ -7,7 +7,7 @@
 // nada: presentar es de una persona (con el plugin que llena el portal, si se quiere).
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, leerCuentas } from "../lib/contable.js";
 import { sumarMeses } from "../lib/meses.js";
-import { clasificarImpuesto, paquete150, paquete102, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete, claseSinIva } from "../lib/hacienda.js";
+import { clasificarImpuesto, paquete150, paquete102, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete, claseSinIva, distribucionDeFicha } from "../lib/hacienda.js";
 
 export const meta = {
   id: "hacienda", nombre: "HACIENDA", puesto: "Prepara las declaraciones",
@@ -306,7 +306,13 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     const previa = db && db.declaracionAnterior ? db.declaracionAnterior(cia, "150", mes) : null;
     const ficha = fichaParaPaquete(db && db.fichaIva ? db.fichaIva(cia) : null);
     const vsi = ficha?.ventasSinIva || {};
-    const distAnt = ventasAnioAnterior.has(cia) ? distribucionDeVentas([...ventasAnioAnterior.get(cia).values()], anioAnterior, vsi) : null;
+    // Error 34: la ficha puede traer las ventas del año anterior por tarifa (dictadas por el contador); mandan sobre Odoo
+    const vaaFicha = ficha?.particularidades?.ventasAnioAnterior;
+    const distFicha = vaaFicha && (!vaaFicha.anio || String(vaaFicha.anio) === anioAnterior) ? distribucionDeFicha(vaaFicha, vsi) : null;
+    const distAnt = distFicha || (ventasAnioAnterior.has(cia) ? distribucionDeVentas([...ventasAnioAnterior.get(cia).values()], anioAnterior, vsi) : null);
+    // Error 36: práctica del contador: ventas exentas fijas que no están en Odoo (p. ej. ₡100 para activar la proporción)
+    const vef = Number(ficha?.particularidades?.ventasExentasFijas) || 0;
+    if (vef > 0) lista.push({ impuestoId: null, nombre: "ventas exentas fijas (práctica del contador, ficha)", tarifa: "ex", tasa: 0, derecho: false, noAcreditable: false, autorepercusion: false, uso: "sale", base: vef, impuesto: 0, documentos: 0, exoBase: 0, exoImpuesto: 0, documentosExonerados: 0, porFicha: true });
     let factorSiguiente = null;
     if (ventasAnioActual) {
       const d = ventasAnioActual.has(cia) ? distribucionDeVentas([...ventasAnioActual.get(cia).values()], anio, vsi) : null;
@@ -322,6 +328,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       ingresosFueraDeFacturas: ingresosNoReconocidos > 0.005 ? ingresosNoReconocidos : 0,
       ventasPorAsiento: reconocidas, ventasPorAsientoSinTarifa: sinTarifa, ventasPorAsientoConFacturas: conFacturasDeVenta ? vpa : [], ajustesIva: ajustesIva.get(cia) || [],
       comprasInusuales: comprasInusuales.get(cia) || [],
+      destinoCompras: ficha?.particularidades?.destinoCompras || "no", ventasExentasFijas: vef || 0,
       sinIvaSinClasificar: (() => { const s = sinIvaSinClasificar.get(cia); const f = m => [...m.values()].filter(e => Math.abs(e.base) > 0.005).map(e => ({ ...e, base: r2(e.base), documentos: e.documentos.size })).sort((a, b) => b.base - a.base); return s ? { compras: f(s.compras), ventas: f(s.ventas) } : { compras: [], ventas: [] }; })(),
       comprasSinComprobante: sinComprobante.has(cia) ? { documentos: sinComprobante.get(cia).documentos.size, base: r2(sinComprobante.get(cia).base), impuesto: r2(sinComprobante.get(cia).impuesto), ejemplos: sinComprobante.get(cia).ejemplos } : null,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
