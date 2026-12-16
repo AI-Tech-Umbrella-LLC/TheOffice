@@ -150,6 +150,12 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     const lista = [...new Set(v.map(x => String(x).replace(/[^\dA-Za-z]/g, "")).filter(Boolean))];
     limpio.particularidades = { ...partic(), agenciasAduanales: lista.length ? lista : null };
   }
+  // «Otros cargos» de la agencia = IVA del DUA (Victor, 15-dic): en la factura electrónica de la agencia el IVA pagado en
+  // aduana viene como cargo sin impuesto; con la marca, esas líneas entran como crédito de importación al 13 %.
+  if ("otros_cargos_agencia_iva" in d) {
+    const v = d.otros_cargos_agencia_iva, si = v === true || /^(si|sí|s|true|1|x)$/i.test(String(v ?? "").trim());
+    limpio.particularidades = { ...partic(), otrosCargosAgenciaIva: si || null };
+  }
   if ("saldo_favor" in d) { const n = leerMonto(d.saldo_favor ?? 0); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
   if ("saldo_fuente" in d) limpio.saldo_fuente = String(d.saldo_fuente || "").slice(0, 200) || null;

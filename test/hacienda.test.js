@@ -703,7 +703,7 @@ test("Error 30 (corrección): una compra sin clave de agencia aduanal o con DUA 
   const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
   const p = r.paquetes.find(x => x.impuesto === "150" && x.companiaId === 1), c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
   assert.equal(c.s13, 52000 + 13000 + 13000 + 26000, "el IVA del DUA (con impuesto de Odoo y cargado a costo) y el de la autorrepercusión entran como crédito");
-  assert.deepEqual({ ...p.extra.importacionesSinClave, ejemplos: undefined, cuentas: undefined }, { documentos: 2, iva: 26000, ivaEnCosto: 13000, cuentas: undefined, ejemplos: undefined, autorrepercusion: 1 });
+  assert.deepEqual({ ...p.extra.importacionesSinClave, ejemplos: undefined, cuentas: undefined }, { documentos: 2, iva: 26000, ivaEnCosto: 13000, otrosCargos: 0, cuentas: undefined, ejemplos: undefined, autorrepercusion: 1 });
   assert.deepEqual({ ...p.extra.comprasSinComprobante, ejemplos: undefined }, { documentos: 1, base: 50000, impuesto: 6500, ejemplos: undefined }, "la compra sin clave común sigue apartada");
   assert.equal(p.totales.autorepercusion, 26000, "la autorrepercusión sin clave no se aparta");
   const obs = p.juez.observaciones;
@@ -779,4 +779,45 @@ test("Arrastre de DUA: la lista del cliente se cruza con los documentos de la ag
   const p3 = db.declaraciones({ impuesto: "150", periodo: "2026-02" }).find(x => x.compania_id === 1);
   assert.deepEqual(p3.paquete.extra.duas.rectificar.map(d => [d.dua, d.mesCredito]), [["005-2026-000077", "2026-01"]]);
   assert.ok(p3.juez.observaciones.some(o => o.regla === "dua-rectificar" && o.nivel === "critico")); assert.equal(p3.juez.semaforo, "rojo");
+});
+
+test("«Otros cargos» de la agencia aduanal (ficha): con la marca, el cargo sin impuesto de la factura electrónica de la agencia es el IVA del DUA y entra al 13 %; se cruza con la lista de DUA", async () => {
+  const datos = instancia();
+  const C1 = [1, "Ceiba"], AGENCIA = [22, "Logística del Pacífico"];
+  datos["res.partner"].push({ id: 22, name: "Logística del Pacífico", vat: "3101000077" });
+  datos["account.move"].push({ id: 95, company_id: C1, move_type: "in_invoice", state: "posted", date: "2026-02-18", invoice_date: "2026-02-18", partner_id: AGENCIA, name: "FE-95", ref: "", e_key: "50618022600310100007700100001010000000095100000001", amount_untaxed: 350000, reversed_entry_id: false });
+  const ln = (id, extra) => ({ id, company_id: C1, move_id: [95, "FE-95"], move_type: "in_invoice", date: "2026-02-18", parent_state: "posted", tax_ids: [], tax_line_id: false, account_id: [600, "Gastos"], ...extra });
+  datos["account.move.line"].push(
+    ln(1950, { balance: 50000, tax_ids: [2], name: "Honorarios de agencia" }),
+    ln(1951, { balance: 6500, tax_line_id: T13C, account_id: [210, "IVA por pagar"] }),
+    ln(1952, { balance: 39000, name: "Otros cargos: impuestos DUA 005-2026-000777" }));
+  const companias = [{ id: 1, name: "Ceiba" }];
+  // sin la marca: el cargo queda como compra sin IVA sin clasificar (Error 32)
+  const db1 = new BaseDeDatos(":memory:");
+  hacienda.guardarFicha({ db: db1, companiaId: 1, datos: { agencias_aduanales: "3-101-000077" }, quien: "victor", companias });
+  const sin = await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db: db1 });
+  const p1 = sin.paquetes.find(x => x.impuesto === "150" && x.companiaId === 1);
+  assert.equal(p1.extra.importacionesSinClave, null, "sin la marca no es importación");
+  assert.ok(p1.extra.sinIvaSinClasificar.compras.some(e => e.nombre === "Logística del Pacífico" && e.base === 39000), "sin la marca el cargo se pide clasificar");
+  // con la marca: el cargo es el IVA del DUA, crédito al 13 % con base deducida, y el documento se cruza con la lista
+  const db = new BaseDeDatos(":memory:");
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { agencias_aduanales: "3-101-000077", otros_cargos_agencia_iva: "si" }, quien: "victor", companias });
+  assert.equal(f.ficha.particularidades.otrosCargosAgenciaIva, true);
+  hacienda.importarDuas({ db, companiaId: 1, texto: "dua;fecha;iva\n005-2026-000777;10/02/2026;39.000", mes: "2026-02", quien: "victor" });
+  const con = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  const p = con.paquetes.find(x => x.impuesto === "150" && x.companiaId === 1), c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.s13, 52000 + 6500 + 39000, "honorarios con IVA de Odoo + otros cargos como IVA del DUA");
+  assert.equal(p.extra.importacionesSinClave.documentos, 1);
+  assert.equal(p.extra.importacionesSinClave.otrosCargos, 39000);
+  assert.equal(p.extra.importacionesSinClave.ivaEnCosto, 0, "no se pide reclasificar: la ficha ya dice qué es");
+  assert.ok(!(p.extra.sinIvaSinClasificar?.compras || []).some(e => e.nombre === "Logística del Pacífico"), "ya no se pide clasificar");
+  assert.deepEqual(p.extra.duas.respaldados.map(d => [d.dua, d.documento, d.iva]), [["005-2026-000777", "FE-95", 39000]], "el DUA de la lista queda respaldado por la factura de la agencia");
+  const d = db.duas({ companiaId: 1 })[0];
+  assert.equal(d.estado, "respaldado"); assert.equal(d.mes_credito, "2026-02");
+  const obs = p.juez.observaciones;
+  assert.ok(obs.some(o => o.regla === "otros-cargos-agencia" && /39.000/.test(o.texto)));
+  assert.ok(!obs.some(o => o.regla === "dua-sin-lista"));
+  // la marca se quita con «no»
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { otros_cargos_agencia_iva: "no" }, quien: "victor", companias });
+  assert.equal(db.fichaIva(1).particularidades.otrosCargosAgenciaIva, null);
 });
