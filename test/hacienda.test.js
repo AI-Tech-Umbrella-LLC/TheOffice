@@ -462,6 +462,10 @@ test("El crédito esperado se calcula como el portal: prorrata, tarifa reducida 
   // crédito «como el portal» es 130 000 y el factor daba 100,01 %; es 100 y el juez no lo frena
   const redondeo = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 2000000, impuesto: 260000, documentos: 2 }, { ...compras13, impuesto: 129985 }], extra: {} });
   assert.equal(redondeo.totales.proporcion, 100); assert.ok(!juezDeReglas(redondeo).observaciones.some(o => o.regla === "factor"));
+  // factor en 100,01 (log 8-dic y revisión de Victor del 15-dic): con derecho pleno, un mes de pocas compras pequeñas
+  // se aleja de 100 porque el IVA pagado va en colones enteros (₡1,43 → ₡1) y el crédito no: daba 143 % y alerta roja; sigue siendo 100
+  const chico = paquete150({ compania: "A", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 2000000, impuesto: 260000, documentos: 2 }, { ...compras13, base: 11, impuesto: 1.43 }], extra: {} });
+  assert.equal(chico.totales.proporcion, 100); assert.ok(!juezDeReglas(chico).observaciones.some(o => o.regla === "factor"));
   const fichaMal = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [compras13], extra: { ficha: { factor: 100.3, factorAnio: "2025" } } });
   assert.ok(juezDeReglas(fichaMal).observaciones.some(o => o.regla === "factor" && /fuera de 0–100/.test(o.texto)), "un factor de ficha mayor a 100 sí se frena");
   // la ficha dice que las exentas de este cliente SÍ dan derecho a crédito → deja de ser prorrata
