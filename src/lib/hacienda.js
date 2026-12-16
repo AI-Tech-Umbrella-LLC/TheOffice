@@ -196,8 +196,12 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   // El portal calcula el crédito como base × tarifa; Odoo redondea el IVA línea por línea. Con derecho
   // pleno esa diferencia de céntimos daba 100,01 %: un factor calculado que pase de 100 por menos de
   // medio punto es 100 (un factor fijado a mano no se toca: si pasa de 100, el juez lo frena).
+  // Con derecho pleno en todas las tarifas de compra (el portal aplica la tarifa completa), el factor es 100 por
+  // definición: la casilla del IVA pagado va en colones enteros y el crédito no, así que en un mes de pocas compras
+  // pequeñas el cociente se aleja de 100 (₡1,43 contra ₡1 daba 143 %) sin que haya nada que corregir.
   let factor = soportado > 0 ? r2(creditoEsperado / soportado * 100) : factorFijo ?? 100;
-  if (factorFijo == null && factor > 100 && factor <= 100.5) factor = 100;
+  const plenoEnTodas = porTarifa.length > 0 && porTarifa.every(x => x.tarifaAplicada === x.tasa);
+  if (factorFijo == null && (plenoEnTodas || (factor > 100 && factor <= 100.5))) factor = 100;
   const tipoFactor = factorFijo != null ? (extra.ficha?.factorTipo || "fijado a mano") : tipoDeFactor(dist);
   c("prop", "credito", "Factor de crédito esperado (%) — lo aplica el portal, solo para control", factor, porTarifa.map(x => ({ impuesto: `compras ${POR_ID[x.tarifa].etiqueta}`, base: x.base, impuesto_monto: x.soportado, tarifa_aplicada: x.tarifaAplicada, credito: x.credito })),
     { porcentaje: true, calculada: propDelMes, confirmada: factorFijo != null, tipo: tipoFactor, fuente: factorFijo != null ? (extra.proporcion != null ? "ajuste de la declaración" : `ficha del cliente (${extra.ficha?.factorAnio || "sin año"})`) : fuenteDist, informativo: true });
