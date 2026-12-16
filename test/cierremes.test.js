@@ -91,3 +91,23 @@ test("Dar por bueno, cerrar solo sin pendientes, la foto queda y reabrir pide mo
   assert.equal(db.reabrirMes(1, MES, "victor", "llegó la factura de la CNFL"), true);
   assert.equal(lista(db, { mes: MES, companias: CIAS, companiaId: 1 }).companias[0].estado, "listo");
 });
+
+test("Cierre con proporción: el IVA del mes aplica el factor de crédito de la ficha o de la declaración", () => {
+  // Compañía con ventas exentas: IVA cobrado ₡100.000, IVA pagado ₡130.000. Al 100 % saldría ₡30.000 a favor;
+  // con factor 60 % el portal acredita ₡78.000 y la compañía paga ₡22.000.
+  const db = new BaseDeDatos(":memory:");
+  corrida(db, "cierre", { mes: MES, cuentas: [], iva: [
+    { companiaId: 1, debito: 100000, credito: 130000, malUbicado: 0, neto: -30000, resultado: "a favor" },
+    { companiaId: 2, debito: 100000, credito: 130000, malUbicado: 0, neto: -30000, resultado: "a favor" }] });
+  // Lirio no tiene ficha, pero Hacienda ya preparó su declaración del mes con factor 50 %
+  db.sincronizarDeclaraciones(null, [{ impuesto: "150", compania: "Lirio", companiaId: 2, periodo: MES, casillas: [], totales: { pagar: 0, favor: 0, proporcion: 50 }, extra: {}, juez: { semaforo: "verde", observaciones: [] } }]);
+  const iva = nombre => lista(db, { mes: MES, companias: CIAS }).companias.find(c => c.compania === nombre).items.find(i => i.id === "iva");
+  // Sin factor en ningún lado: queda como antes, pero lo dice
+  assert.equal(iva("Ceiba").estado, "ok");
+  assert.match(iva("Ceiba").detalle, /A favor ₡30.000.*Supone el 100 %/);
+  // Factor en la ficha
+  db.guardarFichaIva(1, { compania: "Ceiba", factor: 60, factor_anio: "2025" }, "victor");
+  assert.match(iva("Ceiba").detalle, /A pagar ₡22.000 \(crédito al 60 %: ₡78.000 acreditable, ₡52.000 a gasto para utilidades; factor de la ficha \(2025\)\)/);
+  // Sin ficha, el de la declaración del mes
+  assert.match(iva("Lirio").detalle, /A pagar ₡35.000 \(crédito al 50 %.*declaración del mes\)/);
+});
