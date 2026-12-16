@@ -4,18 +4,19 @@
 > Objetivo: dejarlo listo lo antes posible. Este archivo lo leen Claude Code y Duet para saber dónde estamos.
 > Los entregables están en orden; los marcados *(propuesta)* esperan confirmación de Memo.
 
-## Estado (14-dic-2026)
+## Estado (16-dic-2026)
 
-- `main` al 14-dic: servicio web multi-inquilino, 18 agentes, Director con modelo de lenguaje, aprobaciones,
-  auditoría, ambientes, usuarios con contraseña, plugin «Oficina Hacienda» 0.6.0. **146 pruebas en verde.**
+- `main` al 16-dic (`4ec7d76`): PR #6–#13 integrados (errores 27–36 y 38, ficha IVA, plugin 0.6.1, decimales de la ficha).
+  **152 pruebas en verde.**
 - Bitácoras de Victor integradas a `main` en `logs/` (PR #2, 14-dic). Victor sigue anotando en la rama `log`
   con la numeración de siempre; lo nuevo se integra con un PR por tanda.
-- Comparación piloto del IVA 150 (11-dic): la compañía piloto y las 4 entidades del grupo coinciden al colón;
-  los casos complejos revelan los errores 27–38.
-- Error 28 (juez de cero ventas) integrado a `main` (PR #6, 14-dic).
-- En revisión (14-dic, ramas encadenadas en este orden, 148 pruebas en verde): `fix/error-29-casilla-637`,
-  `fix/error-30-compras-sin-comprobante`, `fix/error-31-compras-inusuales`, `fix/error-27-ventas-asiento-resumen` (PR #7–#10, CI en verde),
-  `fix/error-32-33-sin-iva-sin-clasificar` (sobre la anterior).
+- Revisión de Victor (15-dic) y propuestas aprobadas por Memo (16-dic). Abiertos, cada uno con su prueba y desde `main`:
+  - PR #14 `fix/error-30-importaciones-dua`: IVA de importaciones (agencia aduanal o DUA) como crédito candidato, autorrepercusión aparte.
+  - PR #15 `fix/error-31-relacionadas-ficha`: relacionadas y exclusiones «por decisión del cliente» desde la ficha; rojo solo si cambia el resultado o es grande.
+  - PR #16 `fix/factor-credito-tope-100`: con derecho pleno el factor es 100 (las 4 compañías en 100,01 se recalculan al volver a correr Hacienda).
+  - PR #17 `fix/cierre-proporcion-credito`: el cierre de mes aplica el factor de crédito al IVA del mes.
+  - #14 y #15 tocan las mismas funciones: el que se integre de segundo necesita resolver el choque.
+- Ninguna compañía tiene ficha de IVA guardada todavía; Victor carga el factor de la compañía piloto.
 - Bloqueado: escritura en Odoo (hasta que TecnoDEM confirme el ambiente de pruebas) y envío real de correo (SMTP).
 
 ## Próximos entregables (en orden)
@@ -46,8 +47,14 @@ Orden propuesto por Victor el 13-dic: primero lo que puede llevar a declarar un 
 
 Agregados por Victor el 13-dic (sin orden asignado todavía):
 
-- **Reporte de Odoo** (Error 37): la fila «TOTAL» duplicada en los resúmenes de impuestos y la regla de redondeo de las bases con ,50.
-- **Agente Cierre** (pendiente del log del 8-dic): no aplica la proporción de crédito; el resultado no coincide con la declaración presentada.
+- **Reporte de Odoo** (Error 37): la fila «TOTAL» duplicada sale solo en la exportación a Excel del módulo de TecnoDEM; Victor ya lo
+  reportó (15-dic). Además, la «Base imponible (calc)» de ese resumen es IVA ÷ tarifa, no la suma de las bases. La Oficina no usa ese
+  reporte (arma desde los apuntes), así que no hay cambio de código.
+- **Redondeo de bases con ,50** (Error 37): *espera la regla.* La contadora va a describir cómo digita esas bases en el portal; esa práctica será la regla del comparador.
+- **Agente Cierre** (pendiente del log del 8-dic): *en revisión (PR #17).*
+- **Arrastre de DUA** (revisión de Victor, 15-dic): crédito de importaciones en el mes del documento de la agencia y lista mensual
+  de DUA pendientes. Funcionalidad grande: se propone aparte.
+- **«Otros cargos» de la agencia aduanal como base al 13 % vía ficha**: caso de una compañía, pendiente para después del PR #14.
 
 ## Definición de terminado *(propuesta)*
 
@@ -78,3 +85,7 @@ Cada sesión agrega una línea al cerrar: fecha · qué quedó hecho · PR · qu
   Sigue: ficha IVA (34/36: ventas del año anterior por tarifa y la respuesta sobre destino de compras), Cierre con proporción.
 - 14-dic-2026 (misma sesión) · Errores 34, 35, 36 y 38 en `fix/error-34-36-ficha-iva` (150 pruebas), sobre la rama 32-33.
   Sigue: Cierre con la proporción de la ficha (log 8-dic), Error 37 (reporte de Odoo), redondeo de bases con ,50.
+- 16-dic-2026 (Atlas) · Revisión de Victor (15-dic) y propuestas aprobadas por Memo: PR #14 (Error 30, importaciones), #15 (Error 31,
+  relacionadas en la ficha), #16 (factor en 100,01) y #17 (Cierre con proporción), cada uno con su prueba. Error 37: TecnoDEM avisado;
+  el ,50 espera la regla de la contadora. Sigue: integrar con el sí de Memo (#14 y #15 chocan), volver a correr Hacienda en las 4
+  compañías con 100,01, arrastre de DUA. Bloqueos: los mismos.
