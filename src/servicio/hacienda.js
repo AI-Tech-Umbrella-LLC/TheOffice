@@ -143,6 +143,23 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     if (!Number.isFinite(n) || n < 0) return { error: "ventas_exentas_fijas: colones, cero o más (0 = ninguna)." };
     limpio.particularidades = { ...partic(), ventasExentasFijas: n || null };
   }
+  // Error 31: empresas relacionadas del cliente (cédula o id del contacto en Odoo) y documentos que no se declaran por
+  // decisión del cliente (documento, nota y quién lo autorizó: sin nota o sin autorización no se acepta).
+  if ("relacionadas" in d) {
+    const v = d.relacionadas == null || d.relacionadas === "" ? [] : Array.isArray(d.relacionadas) ? d.relacionadas : String(d.relacionadas).split(/[,;\n]/);
+    const lista = [...new Set(v.map(x => String(x).replace(/[^\dA-Za-z]/g, "")).filter(Boolean))];
+    limpio.particularidades = { ...partic(), relacionadas: lista.length ? lista : null };
+  }
+  if ("excluidas_por_cliente" in d) {
+    const v = Array.isArray(d.excluidas_por_cliente) ? d.excluidas_por_cliente : d.excluidas_por_cliente ? [d.excluidas_por_cliente] : [];
+    const lista = [];
+    for (const e of v) {
+      const documento = String(e?.documento || "").trim(), nota = String(e?.nota || "").trim().slice(0, 500), autorizo = String(e?.autorizo || "").trim().slice(0, 120);
+      if (!documento || !nota || !autorizo) return { error: "excluidas_por_cliente: cada documento lleva documento, nota y autorizo (quién lo autorizó)." };
+      lista.push({ documento, nota, autorizo, registro: e.registro || quien || null, fecha: e.fecha || new Date().toISOString().slice(0, 10) });
+    }
+    limpio.particularidades = { ...partic(), excluidasPorCliente: lista.length ? lista : null };
+  }
   if ("saldo_favor" in d) { const n = leerMonto(d.saldo_favor ?? 0); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
   if ("saldo_fuente" in d) limpio.saldo_fuente = String(d.saldo_fuente || "").slice(0, 200) || null;

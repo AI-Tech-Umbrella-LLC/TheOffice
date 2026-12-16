@@ -16,6 +16,7 @@ import * as cierreMes from "../src/servicio/cierreMes.js";
 import { clasificarImpuesto, paquete150, juezDeReglas, comparar } from "../src/lib/hacienda.js";
 import { DirectorCore } from "../src/director.js";
 
+const idDeMov = l => (Array.isArray(l.move_id) ? l.move_id[0] : l.move_id);
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), "..");
 const C1 = [1, "Ceiba"];
 const T13V = [1, "IVA 13% ventas"], T13C = [2, "IVA 13% compras"], TEX = [3, "IVA con tarifa 10 - Exento"], TNA = [4, "IVA 13% no acreditable"], TRARO = [5, "Impuesto raro"];
@@ -148,13 +149,14 @@ test("Errores 27 y 28: las ventas del mes en un asiento resumen entran al 150 co
   assert.ok(!pA.juez.observaciones.some(o => o.regla === "ventas-fuera-de-facturas"), "la compañía con facturas de venta no cambia");
 });
 
-test("Error 31: una compra de una compañía del grupo, o una sola factura que pesa la mitad del mes, se frena en rojo antes de tomarla como crédito", async () => {
+test("Error 31: las relacionadas salen de la ficha; rojo si la compra es inusualmente grande o cambia el resultado, amarillo si es de una relacionada y no lo cambia; lo que el cliente decide no declarar sale del 150 y no vuelve a frenar", async () => {
   const datos = instancia();
   const C2 = [2, "Compañía B"];
+  const companias = [{ id: 1, name: "Ceiba" }, { id: 2, name: "Compañía B" }];
   datos["res.company"].push({ id: 2, name: "Compañía B", vat: "3101000003", partner_id: [20, "Compañía B"] });
   datos["res.company"][0].partner_id = [21, "Ceiba"];
-  datos["res.partner"].push({ id: 20, name: "Compañía B", vat: "3101000003" }, { id: 21, name: "Ceiba", vat: "3101000001" }, { id: 30, name: "Proveedor Grande", vat: "3102000009" });
-  // Ceiba compra ₡150 000 a la Compañía B (parte relacionada) y ₡5 000 000 a un proveedor que es el 88 % del mes
+  datos["res.partner"].push({ id: 20, name: "Compañía B", vat: "3101000003" }, { id: 21, name: "Ceiba", vat: "3101000001" }, { id: 30, name: "Proveedor Grande", vat: "3102000009" }, { id: 31, name: "Relacionada Dos", vat: "3101000005" });
+  // Ceiba compra ₡150 000 a la Compañía B y ₡5 000 000 a un proveedor que es el 88 % del mes
   const mvP = (id, partner, extra = {}) => ({ id, company_id: C1, move_type: "in_invoice", state: "posted", date: "2026-02-20", invoice_date: "2026-02-20", partner_id: partner, e_key: "5" + String(id).padStart(49, "0"), amount_untaxed: 0, reversed_entry_id: false, name: `F-${id}`, ...extra });
   const ln = (move, base, iva) => [
     { id: 1000 + move.id, company_id: C1, move_id: [move.id, move.name], move_type: "in_invoice", date: move.date, parent_state: "posted", tax_ids: [2], balance: base, tax_line_id: false, account_id: [600, "Gastos"] },
@@ -162,17 +164,44 @@ test("Error 31: una compra de una compañía del grupo, o una sola factura que p
   const rel = mvP(60, [20, "Compañía B"]), grande = mvP(61, [30, "Proveedor Grande"]);
   datos["account.move"].push(rel, grande);
   datos["account.move.line"].push(...ln(rel, 150000, 19500), ...ln(grande, 5000000, 650000));
-  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
-  const p = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
-  const inus = p.extra.comprasInusuales;
-  assert.deepEqual(inus.map(c => [c.documento, c.motivo]), [["F-61", "88 % de las compras del mes"], ["F-60", "parte relacionada (compañía del grupo)"]]);
+  const correr = async (db, cfg = {}) => (await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02", ...cfg }, log: () => {}, db })).paquetes.find(p => p.impuesto === "150" && p.companiaId === 1);
+  // sin ficha: ser otra compañía de la misma instancia ya no la hace relacionada; la grande sí se frena
+  let p = await correr(null);
+  assert.deepEqual(p.extra.comprasInusuales.map(c => [c.documento, c.motivo]), [["F-61", "88 % de las compras del mes"]]);
   assert.equal(p.juez.semaforo, "rojo");
-  assert.ok(p.juez.observaciones.some(o => o.regla === "compra-inusual" && /Proveedor Grande/.test(o.texto) && /Compañía B/.test(o.texto)));
-  // la compra normal de 400 000 (c1) no se marca: pesa menos de la mitad y no es del grupo
-  assert.ok(!inus.some(c => c.documento === "M4" || c.base === 400000));
-  // con el umbral más alto, la grande deja de marcarse; la relacionada sigue
-  const r2 = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02", HACIENDA_COMPRA_INUSUAL_PCT: "95" }, log: () => {} });
-  assert.deepEqual(r2.paquetes.find(p => p.impuesto === "150" && p.companiaId === 1).extra.comprasInusuales.map(c => c.documento), ["F-60"]);
+  // con la Compañía B como relacionada en la ficha: la grande en rojo, la relacionada (no cambia el resultado) en amarillo
+  const db = new BaseDeDatos(":memory:");
+  assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { excluidas_por_cliente: [{ documento: "F-61", nota: "sin autorización" }] }, quien: "victor", companias }).error, /autorizo/);
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { relacionadas: "3-101-000003, 3-101-000005" }, quien: "victor", companias });
+  p = await correr(db);
+  assert.deepEqual(p.extra.comprasInusuales.map(c => [c.documento, c.motivo]), [["F-61", "88 % de las compras del mes"], ["F-60", "parte relacionada (ficha del cliente)"]]);
+  assert.equal(p.juez.semaforo, "rojo");
+  assert.ok(p.juez.observaciones.some(o => o.regla === "compra-inusual" && /Proveedor Grande/.test(o.texto) && !/Compañía B/.test(o.texto)));
+  assert.ok(p.juez.observaciones.some(o => o.regla === "compra-relacionada" && o.nivel === "alto" && /Compañía B/.test(o.texto)));
+  // con el umbral más alto la grande deja de marcarse; la relacionada que no cambia el resultado queda en amarillo
+  p = await correr(db, { HACIENDA_COMPRA_INUSUAL_PCT: "95" });
+  assert.ok(!p.juez.observaciones.some(o => o.regla === "compra-inusual"));
+  assert.ok(p.juez.observaciones.some(o => o.regla === "compra-relacionada"));
+  // una relacionada que voltea el resultado (de impuesto a pagar a saldo a favor) va en rojo
+  const datos2 = structuredClone(datos);
+  datos2["account.move"] = datos2["account.move"].filter(m => m.id !== 61);
+  datos2["account.move.line"] = datos2["account.move.line"].filter(l => idDeMov(l) !== 61);
+  const volteo = mvP(62, [31, "Relacionada Dos"]);
+  datos2["account.move"].push(volteo); datos2["account.move.line"].push(...ln(volteo, 1000000, 130000));
+  const p2 = (await agente.ejecutar({ odoo: new OdooSimulado(datos2), cfg: { HACIENDA_MES: "2026-02", HACIENDA_COMPRA_INUSUAL_PCT: "95" }, log: () => {}, db })).paquetes.find(x => x.impuesto === "150" && x.companiaId === 1);
+  assert.ok(p2.juez.observaciones.some(o => o.regla === "compra-inusual" && /Relacionada Dos/.test(o.texto) && /cambia el resultado/.test(o.texto)));
+  assert.ok(p2.juez.observaciones.some(o => o.regla === "compra-relacionada" && /Compañía B/.test(o.texto)), "la de ₡19 500 sola no cambia el resultado");
+  // el contador marca la grande como «no se declara por decisión del cliente»: sale del 150 y no vuelve a frenar
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { excluidas_por_cliente: [{ documento: "F-61", nota: "El cliente asume el riesgo", autorizo: "gerente del cliente" }] }, quien: "victor", companias });
+  assert.equal(f.ficha.particularidades.excluidasPorCliente[0].registro, "victor");
+  assert.deepEqual(f.ficha.particularidades.relacionadas, ["3101000003", "3101000005"], "las relacionadas se conservan");
+  p = await correr(db);
+  const c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.c13, 500000 + 150000, "la compra excluida no entra a las casillas");
+  assert.deepEqual(p.extra.comprasInusuales.map(x => x.documento), ["F-60"]);
+  assert.deepEqual(p.extra.excluidasPorCliente.map(e => [e.documento, e.impuesto, e.autorizo]), [["F-61", 650000, "gerente del cliente"]]);
+  assert.ok(p.juez.observaciones.some(o => o.regla === "excluida-por-cliente" && o.nivel === "info" && /asume el riesgo/.test(o.texto)));
+  assert.ok(!p.juez.observaciones.some(o => o.regla === "compra-inusual"));
 });
 
 test("Exoneraciones (TecnoDEM): la venta a zona franca sale de la tarifa y va a «autorizadas sin impuesto»; el débito cuadra; la exoneración vencida frena", async () => {
