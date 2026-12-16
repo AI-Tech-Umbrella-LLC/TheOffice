@@ -48,7 +48,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   // ficha del cliente tiene regla para ese proveedor o cliente, entran a la casilla que diga; si no, se piden.
   const domSinImp = [["parent_state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["move_type", ...tipoDoc], ["tax_ids", "=", false], ["tax_line_id", "=", false]];
   let sinImpuesto = [];
-  try { sinImpuesto = await odoo.leerTodo("account.move.line", domSinImp, ["company_id", "move_id", "move_type", "balance", "partner_id", "account_id", "display_type"]); } catch (e) { log(`Líneas sin impuesto: no se leyeron (${e.message})`); }
+  try { sinImpuesto = await odoo.leerTodo("account.move.line", domSinImp, ["company_id", "move_id", "move_type", "balance", "partner_id", "account_id", "display_type", "name"]); } catch (e) { log(`Líneas sin impuesto: no se leyeron (${e.message})`); }
   const cuentasSI = await leerCuentas(odoo, sinImpuesto.map(l => idDe(l.account_id)));
   sinImpuesto = sinImpuesto.filter(l => {
     const c = cuentasSI.get(idDe(l.account_id)), dt = String(l.display_type || "product");
@@ -105,10 +105,51 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     if (!agregados.has(k)) agregados.set(k, { companiaId: cia, impuestoId: null, nombre: `${uso === "sale" ? "ventas" : "compras"} ${clase.etiqueta} (regla de la ficha)`, clase: { ...clase, porRegla: true }, uso, base: 0, impuesto: 0, exoBase: 0, exoImpuesto: 0, docs: new Set(), docsExo: new Set() });
     return agregados.get(k);
   };
+  // Error 30 (corrección, revisión de Victor del 15-dic): no todo documento sin clave queda fuera del 150.
+  //  · Importaciones: el IVA del DUA llega en el reintegro o la factura de la agencia aduanal, que en Odoo
+  //    suele quedar sin clave. Si el documento es de una agencia aduanal (ficha: particularidades.agenciasAduanales,
+  //    por id o cédula; o «aduan» en el nombre del proveedor) o menciona un DUA, y trae IVA (línea de impuesto de
+  //    Odoo o una línea con «valor agregado»/«IVA» en la etiqueta), entra como crédito candidato y se marca para
+  //    conciliar contra el DUA. El IVA que viene en una línea sin impuesto (cargado a costo) entra al 13 % y se
+  //    avisa para reclasificarlo en Odoo.
+  //  · Servicios del exterior con autorrepercusión: la FEC la emite el comprador; si en Odoo no tiene la clave
+  //    registrada, no se aparta (el juez ya pide confirmar la FEC).
+  const RE_DUA = /\bDUA\b/i, RE_AGENCIA = /aduan/i, RE_LINEA_IVA = /valor agregado|\bI\.?V\.?A\.?\b/i;
+  const agenciasDe = cia => { const f = db && db.fichaIva ? db.fichaIva(cia) : null, a = f?.particularidades?.agenciasAduanales; return new Set((Array.isArray(a) ? a : []).map(x => String(x).replace(/[^\dA-Za-z]/g, ""))); };
+  const importaciones = new Map();          // move id → documento sin clave de importación con IVA
+  const porCompania = new Map();            // cia → { documentos, iva, ivaEnCosto, cuentas, ejemplos, autorrepercusion }
+  const resumenImp = cia => { if (!porCompania.has(cia)) porCompania.set(cia, { documentos: new Set(), iva: 0, ivaEnCosto: 0, cuentas: new Set(), ejemplos: [], autorrepercusion: new Set() }); return porCompania.get(cia); };
+  {
+    { const faltan = [...new Set(sinClave.map(x => idDe(x.partner_id)).filter(id => id && !cedulaPartner.has(id)))];
+      for (let i = 0; i < faltan.length; i += 500) for (const pr of await odoo.leer("res.partner", "search_read", [[["id", "in", faltan.slice(i, i + 500)]], ["vat", "name"]], { context: { active_test: false } })) cedulaPartner.set(pr.id, { cedula: String(pr.vat || "").replace(/\D/g, ""), nombre: pr.name }); }
+    const conIva = new Set([...impLineas.filter(g => Math.abs(Number(g.balance) || 0) > 0.005).map(g => idDe(g.move_id)), ...sinImpuesto.filter(l => RE_LINEA_IVA.test(String(l.name || ""))).map(l => idDe(l.move_id))]);
+    for (const x of sinClave) {
+      const cia = idDe(x.company_id), pid = idDe(x.partner_id), info = cedulaPartner.get(pid) || {}, ag = agenciasDe(cia);
+      const agencia = (pid && ag.has(String(pid))) || (info.cedula && ag.has(info.cedula)) || RE_AGENCIA.test(String(info.nombre || nombreDe(x.partner_id) || ""));
+      const dua = RE_DUA.test(`${x.name || ""} ${x.ref || ""}`);
+      if ((agencia || dua) && conIva.has(x.id)) { importaciones.set(x.id, x); const r = resumenImp(cia); r.documentos.add(x.id); if (r.ejemplos.length < 5) r.ejemplos.push(`${String(x.name || x.ref || x.id)} (${nombreDe(x.partner_id) || "sin proveedor"})`); }
+    }
+    for (const l of bases) {
+      const mid = idDe(l.move_id); if (!idsSinClave.has(mid) || importaciones.has(mid)) continue;
+      if ((l.tax_ids || []).some(t => impuestos.get(t)?.clase?.autorepercusion)) resumenImp(idDe(l.company_id)).autorrepercusion.add(mid);
+    }
+    for (const r of porCompania.values()) for (const mid of r.autorrepercusion) idsSinClave.delete(mid);
+    for (const mid of importaciones.keys()) idsSinClave.delete(mid);
+    for (const g of impLineas) if (importaciones.has(idDe(g.move_id))) resumenImp(idDe(g.company_id)).iva += Number(g.balance) || 0;
+  }
+  const agIvaEnCosto = cia => {
+    const k = `${cia}|iva-importacion|purchase`;
+    if (!agregados.has(k)) agregados.set(k, { companiaId: cia, impuestoId: null, nombre: "IVA de importación (DUA) sin impuesto de Odoo (base deducida: IVA ÷ 13 %)", clase: { tarifa: "13", tasa: 13, etiqueta: "13%", derecho: true, noAcreditable: false, uso: "purchase", porImportacion: true }, uso: "purchase", base: 0, impuesto: 0, exoBase: 0, exoImpuesto: 0, docs: new Set(), docsExo: new Set() });
+    return agregados.get(k);
+  };
   const sinIvaSinClasificar = new Map();   // cia → { compras: Map(partner → {…}), ventas: Map }
   for (const l of sinImpuesto) {
     const uso = VENTA.includes(l.move_type) ? "sale" : "purchase", signo = uso === "sale" ? -1 : 1, cia = idDe(l.company_id), pid = idDe(l.partner_id);
     if (uso === "purchase" && idsSinClave.has(idDe(l.move_id))) continue;     // sin comprobante: ya apartada (Error 30)
+    if (uso === "purchase" && importaciones.has(idDe(l.move_id))) {             // importación (Error 30): solo cuenta su línea de IVA
+      if (RE_LINEA_IVA.test(String(l.name || ""))) { const iva = Number(l.balance) || 0, a = agIvaEnCosto(cia), r = resumenImp(cia); a.impuesto += iva; a.base += iva / 0.13; a.docs.add(idDe(l.move_id)); r.iva += iva; r.ivaEnCosto += iva; r.cuentas.add(nombreDe(l.account_id) || "cuenta sin nombre"); }
+      continue;
+    }
     const regla = reglaSinIva(cia, pid, uso), clase = regla ? claseSinIva(regla, uso) : null;
     if (clase) { const a = agRegla(cia, clase, uso); if (clase.exonerado) { a.exoBase += signo * (Number(l.balance) || 0); a.docsExo.add(idDe(l.move_id)); } else { a.base += signo * (Number(l.balance) || 0); a.docs.add(idDe(l.move_id)); } continue; }
     const s = sinIvaSinClasificar.get(cia) || { compras: new Map(), ventas: new Map() }, g = uso === "sale" ? s.ventas : s.compras;
@@ -330,6 +371,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       comprasInusuales: comprasInusuales.get(cia) || [],
       destinoCompras: ficha?.particularidades?.destinoCompras || "no", ventasExentasFijas: vef || 0,
       sinIvaSinClasificar: (() => { const s = sinIvaSinClasificar.get(cia); const f = m => [...m.values()].filter(e => Math.abs(e.base) > 0.005).map(e => ({ ...e, base: r2(e.base), documentos: e.documentos.size })).sort((a, b) => b.base - a.base); return s ? { compras: f(s.compras), ventas: f(s.ventas) } : { compras: [], ventas: [] }; })(),
+      importacionesSinClave: porCompania.has(cia) && (porCompania.get(cia).documentos.size || porCompania.get(cia).autorrepercusion.size) ? (r => ({ documentos: r.documentos.size, iva: r2(r.iva), ivaEnCosto: r2(r.ivaEnCosto), cuentas: [...r.cuentas], ejemplos: r.ejemplos, autorrepercusion: r.autorrepercusion.size }))(porCompania.get(cia)) : null,
       comprasSinComprobante: sinComprobante.has(cia) ? { documentos: sinComprobante.get(cia).documentos.size, base: r2(sinComprobante.get(cia).base), impuesto: r2(sinComprobante.get(cia).impuesto), ejemplos: sinComprobante.get(cia).ejemplos } : null,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
       exoneraciones: [...(exoUsadas.get(cia) || [])], exoneracionesVencidas: [...(vencidas.get(cia) || [])] } });
