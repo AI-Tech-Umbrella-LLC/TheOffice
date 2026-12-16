@@ -1126,7 +1126,7 @@ V.hacienda = function(){
   return '<section><h2>Declaraciones de Hacienda (TRIBU-CR)</h2><div class="aviso">El agente <b>Hacienda</b> prepara por compañía el <b>IVA mensual (formulario 150)</b> casilla por casilla desde Odoo, la <b>informativa 270</b> (compras sin comprobante) y el acumulado de <b>renta (102)</b>. Cada una pasa por el <b>juez de reglas</b> y, si se pide, por el <b>juez de IA</b>: marcan, no cambian cifras. El plugin «Oficina Hacienda» la deja como <b>borrador en el portal</b> y relee cada casilla; aquí se compara, se <b>aprueba</b> con nombre y, después del clic de presentar (siempre de una persona), se registra el número. Nada de esto escribe en Odoo ni presenta por sí solo.</div>'+
     '<div class="fila"><select id="hzPeriodo"></select><select id="hzImp"><option value="">todos los formularios</option><option value="150">150 · IVA</option><option value="270">270 · informativa</option><option value="102">102 · renta</option></select>'+
     '<button class="b gh" id="hzIr">Ver</button><span style="flex:1"></span><button class="b gh" data-correr="hacienda">Preparar ahora</button><button class="b gh" id="hzNotificar">Notificar el resumen</button></div>'+
-    '<div id="hzParam" class="sub"></div><div id="hzFlujo"></div><div id="hzTabla">Cargando…</div></section><section id="hzDetalle" hidden></section>'+panelFichas()+panelResumen()+panelPlugin();
+    '<div id="hzParam" class="sub"></div><div id="hzFlujo"></div><div id="hzTabla">Cargando…</div></section><section id="hzDetalle" hidden></section>'+panelFichas()+panelDuas()+panelResumen()+panelPlugin();
 };
 // La ficha de IVA por cliente: lo que no sale de Odoo y vale todo el año (factor y su tipo, ventas sin IVA con o sin derecho,
 // nombre exacto en el portal, particularidades) y el libro de saldos (saldo a favor en la Cuenta Tributaria y cuándo se confirmó).
@@ -1147,6 +1147,34 @@ function panelResumen(){
     'La declaración que sale es igual a la del agente: pasa por el juez, el plugin y la aprobación. Si la compañía está en Odoo se usa su id; si no, se crea como cliente externo. Una corrida de Odoo no pisa lo subido.</div>'+
     '<div class="fila"><input type="file" id="rsArchivo" accept=".csv,text/csv,text/plain"><input class="f" id="rsPeriodo" type="month" title="periodo si el archivo no lo trae"><button class="b gh" id="rsProbar">Revisar el archivo</button><button class="b" id="rsImportar">Importar</button></div><div id="rsImport"></div></section>';
 }
+// DUA de importación: la lista mensual del cliente y su estado (pendiente / respaldado por el documento de la agencia / cerrado).
+function panelDuas(){
+  return '<section><h2>DUA de importación</h2>'+
+    '<div class="aviso">Para los clientes que importan: cada mes se carga la lista de DUA que manda el cliente (CSV con columnas <span class="mono">dua; fecha; iva; notas</span>). La Oficina la cruza con los documentos de la agencia aduanal que traen el IVA: <b>respaldado</b> → crédito en el mes del documento de la agencia; <b>pendiente</b> → pasa al mes siguiente y se avisa si lleva mucho; un documento de agencia con IVA cuyo DUA no está en la lista se avisa; si el documento aparece cuando el mes ya se presentó, se pide rectificar.</div>'+
+    '<div class="fila"><select id="duCia"><option value="">Compañía…</option>'+(S.companias||[]).map(function(c){return '<option value="'+c.id+'">'+esc(c.name)+'</option>';}).join("")+'</select>'+
+    '<input type="file" id="duArchivo" accept=".csv,text/csv,text/plain"><input class="f" id="duMes" type="month" title="mes de la lista"><button class="b gh" id="duProbar">Revisar el archivo</button><button class="b" id="duImportar">Cargar la lista</button></div>'+
+    '<div id="duImport"></div><div id="duTabla" class="sub">Elija una compañía para ver sus DUA.</div></section>';
+}
+function cargarDuas(){ var cia=$("#duCia")&&$("#duCia").value; var el=$("#duTabla"); if(!el) return; if(!cia){ el.innerHTML='<span class="sub">Elija una compañía para ver sus DUA.</span>'; return; }
+  api("/api/hacienda/duas?compania="+encodeURIComponent(cia)).then(function(l){
+    if(!l.length){ el.innerHTML='<div class="sub">Sin DUA cargados para esta compañía.</div>'; return; }
+    el.innerHTML=tabla(["DUA","Fecha",{t:"IVA (lista)",n:1},"Estado","Documento de la agencia",{t:"IVA (documento)",n:1},"Crédito en","Desde",""], l.map(function(d){
+      var est=d.estado==="respaldado"?'<span class="est ok">respaldado</span>':d.estado==="cerrado"?'<span class="est neutro">cerrado</span>':'<span class="est '+(d.mesesPendiente>=2?'alto':'aviso')+'">pendiente'+(d.mesesPendiente?' · '+d.mesesPendiente+' mes'+(d.mesesPendiente===1?'':'es'):'')+'</span>';
+      return [esc(d.numero), esc(d.fecha||"—"), d.iva!=null?mon(d.iva):"—", est, esc(d.documento||"—")+(d.documento_fecha?'<div class="sub">'+esc(d.documento_fecha)+'</div>':''), d.documento_iva!=null?mon(d.documento_iva):"—", esc(d.mes_credito||"—"), esc(d.mes_origen), d.estado==="pendiente"?'<button class="b gh" data-cerrar-dua="'+d.id+'">Cerrar</button>':(d.notas?'<span class="sub">'+esc(d.notas)+'</span>':'')]; }));
+  }).catch(function(e){ el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; });
+}
+function importarDuas(probar){
+  var cia=$("#duCia").value; if(!cia) return msg("Elija la compañía.", true);
+  var f=$("#duArchivo").files[0]; if(!f) return msg("Elija el archivo CSV.", true);
+  var rd=new FileReader(); rd.onload=function(){
+    api("/api/hacienda/duas/importar",{companiaId:Number(cia), texto:rd.result, mes:$("#duMes").value||null, probar:probar}).then(function(j){
+      $("#duImport").innerHTML='<div class="aviso">'+(probar?j.filas+' DUA válidos (no se guardó nada; pulse Cargar la lista)':'<b>'+j.nuevos+' nuevos</b>, '+j.repetidos+' ya estaban (lista de '+esc(j.mes)+')')+(j.errores.length?'; <b style="color:var(--critico)">'+j.errores.length+' filas con error</b>':'')+'</div>'+
+        (j.errores.length?tabla(["Fila","Qué falta"], j.errores.map(function(e){ return [n(e.fila), '<span class="sub">'+esc(e.errores.join(" "))+'</span>']; })):'');
+      msg(probar?"Revisión lista.":"Lista cargada: la próxima corrida de Hacienda la cruza con los documentos."); if(!probar) cargarDuas();
+    }).catch(function(e){ msg(e.message,true); });
+  }; rd.readAsText(f);
+}
+document.addEventListener("change", function(ev){ if(ev.target.id==="duCia") cargarDuas(); });
 function cargarFichas(){ api("/api/hacienda/fichas").then(pintarFichas).catch(function(e){ var el=$("#fiTabla"); if(el) el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; }); }
 function pintarFichas(lista){
   var el=$("#fiTabla"); if(!el) return; S.fichas=lista;
@@ -1594,6 +1622,9 @@ $("#main").addEventListener("click", function(ev){
   else if (t.id==="hzPresentada"){ var num=$("#hzNumero").value.trim(); if(!num) return msg("Escriba el número que dio el portal.",true);
     var v=function(id){ var i=$("#"+id); return i&&i.value.trim()?i.value.trim():null; };
     api("/api/hacienda/"+S.decl.id+"/presentada",{numero:num, impuestoPeriodo:v("hzImpPer"), saldoCuentaTributaria:v("hzSaldoCT"), retenciones:v("hzRet"), montoPagado:v("hzPagado")}).then(function(j){ msg("Registrada como presentada."+(j.avisos&&j.avisos.length?" "+j.avisos.join(" "):" "+(j.siguiente||""))); cargarHacienda(); verDeclaracion(S.decl.id); }).catch(function(e){ msg(e.message,true); }); }
+  else if (t.id==="duProbar"){ importarDuas(true); }
+  else if (t.id==="duImportar"){ importarDuas(false); }
+  else if (d.cerrarDua){ var nota=prompt("¿Por qué se cierra este DUA sin documento? (queda en la auditoría)"); if(nota!==null) api("/api/hacienda/duas/"+d.cerrarDua+"/cerrar",{notas:nota}).then(cargarDuas).catch(function(e){ msg(e.message,true); }); }
   else if (t.id==="rsProbar"){ importarResumen(true); }
   else if (t.id==="rsImportar"){ if(confirm("¿Preparar las declaraciones del archivo? (las que ya estén cargadas o aprobadas no se tocan)")) importarResumen(false); }
   else if (d.editarFicha){ ev.preventDefault(); var x=(S.fichas||[]).find(function(y){ return String(y.companiaId)===String(d.editarFicha); }); var f=(x&&x.ficha)||{};

@@ -160,6 +160,39 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
   for (const dec of db.declaraciones({ companiaId: cia, impuesto: "150" }).filter(x => ["preparada", "revisada", "rechazada"].includes(x.estado))) { recalcular({ db, id: dec.id }); recalculadas.push(dec.id); }
   return { ok: true, ficha: f, recalculadas: recalculadas.length };
 }
+// DUA de importación (revisión de Victor, 15-dic): la lista mensual del cliente, en CSV. Columnas: dua (o numero),
+// fecha (AAAA-MM-DD o DD/MM/AAAA), iva (colones; opcional), notas. mes = AAAA-MM de la lista (por omisión, el del periodo).
+export function importarDuas({ db, companiaId, texto, mes = null, quien, probar = false }) {
+  const cia = Number(companiaId); if (!cia) return { error: "Falta la compañía." };
+  const filas = leerCSV(texto);
+  if (!filas.length) return { error: "El archivo no tiene filas (¿tiene la fila de encabezados?)." };
+  const mesOrigen = String(mes || "").trim() || new Date().toISOString().slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(mesOrigen)) return { error: "mes: AAAA-MM." };
+  const valida = f => { const [a, m, d] = f.split("-").map(Number); return m >= 1 && m <= 12 && d >= 1 && d <= 31 && a >= 2000 ? f : null; };
+  const fechaISO = v => { const t = String(v || "").trim(); const m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/); if (m) return valida(`${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`); return /^\d{4}-\d{2}-\d{2}/.test(t) ? valida(t.slice(0, 10)) : null; };
+  const ok = [], errores = [];
+  for (const f of filas) {
+    const numero = String(f.dua || f.numero || f.numero_dua || f.no_dua || f.declaracion || "").trim();
+    if (!numero) { errores.push({ fila: f._fila, errores: ["Falta el número de DUA (columna dua)."] }); continue; }
+    const fecha = fechaISO(f.fecha || f.fecha_dua);
+    if ((f.fecha || f.fecha_dua) && !fecha) { errores.push({ fila: f._fila, errores: ["fecha: AAAA-MM-DD o DD/MM/AAAA."] }); continue; }
+    const ivaTxt = f.iva || f.iva_dua || f.impuesto || "";
+    const iva = ivaTxt === "" ? null : leerMonto(ivaTxt);
+    if (iva != null && !Number.isFinite(iva)) { errores.push({ fila: f._fila, errores: ["iva: colones."] }); continue; }
+    ok.push({ numero, fecha, iva: iva == null ? null : r2(iva), notas: String(f.notas || "").trim() || null });
+  }
+  if (probar) return { ok: true, probar: true, filas: ok.length, errores, muestra: ok.slice(0, 5) };
+  const r = db.cargarDuas(cia, ok, mesOrigen, quien);
+  return { ok: true, mes: mesOrigen, ...r, errores };
+}
+// Las listas de DUA del cliente con su estado, y un resumen para la ficha.
+export function duasDe({ db, companiaId = null, estado = null }) {
+  const lista = db.duas({ companiaId, estado });
+  const hoy = new Date().toISOString().slice(0, 10);
+  return lista.map(d => ({ ...d, mesesPendiente: d.estado === "pendiente" ? Math.max(0, mesesEntre(d.mes_origen, hoy.slice(0, 7))) : 0 }));
+}
+const mesesEntre = (a, b) => (Number(String(b).slice(0, 4)) - Number(String(a).slice(0, 4))) * 12 + Number(String(b).slice(5, 7)) - Number(String(a).slice(5, 7));
+
 // El factor del año siguiente que la Oficina calculó en diciembre (viene en el paquete) y lo que dice la ficha.
 export function fichasConFactor({ db, companias = [] }) {
   const fichas = new Map(db.fichasIva().map(f => [f.compania_id, f]));

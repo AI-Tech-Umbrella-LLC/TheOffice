@@ -73,7 +73,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   // Error 30: compras sin comprobante electrónico (sin clave de Hacienda: recibos, documentos con número corto)
   // no dan derecho a crédito y el contador no las declara en el 150. Se apartan: no entran a las casillas y el
   // juez las anota por compañía. Siguen yendo al 270 (compras sin comprobante) como siempre.
-  const sinClave = await odoo.leerTodo("account.move", [["state", "=", "posted"], ["move_type", "in", COMPRA], ["date", ">=", d], ["date", "<", h], ["e_key", "=", false]], ["company_id", "partner_id", "amount_untaxed", "move_type", "name", "ref"]);
+  const sinClave = await odoo.leerTodo("account.move", [["state", "=", "posted"], ["move_type", "in", COMPRA], ["date", ">=", d], ["date", "<", h], ["e_key", "=", false]], ["company_id", "partner_id", "amount_untaxed", "move_type", "name", "ref", "date", "invoice_date"]);
   const idsSinClave = new Set(sinClave.map(x => x.id));
   const sinComprobante = new Map();   // cia → { documentos, base, impuesto, ejemplos }
   const apartar = (cia, campo, monto, x) => {
@@ -136,6 +136,44 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
     for (const r of porCompania.values()) for (const mid of r.autorrepercusion) idsSinClave.delete(mid);
     for (const mid of importaciones.keys()) idsSinClave.delete(mid);
     for (const g of impLineas) if (importaciones.has(idDe(g.move_id))) resumenImp(idDe(g.company_id)).iva += Number(g.balance) || 0;
+  }
+  // Arrastre de DUA (revisión de Victor, 15-dic): cada documento de la agencia con IVA se cruza con la lista de DUA del
+  // cliente (db.duas). El crédito va en el mes del documento de la agencia, no en el del DUA. Respaldado → se anota el
+  // documento y el mes del crédito; documento sin DUA en la lista → aviso; DUA sin documento → pendiente (pasa al mes
+  // siguiente, y se avisa si lleva mucho). Si el documento aparece después de presentado el mes que tomó el crédito, se
+  // pide rectificar. La fecha contable (date) debe ser la del documento de la agencia (invoice_date): si no, se avisa.
+  const duas = new Map();            // cia → { respaldados, sinDua, pendientes, rectificar, fechasDistintas }
+  const ivaDoc = new Map();          // move id → IVA del documento de importación (impuesto de Odoo + línea sin impuesto)
+  for (const g of impLineas) if (importaciones.has(idDe(g.move_id))) ivaDoc.set(idDe(g.move_id), (ivaDoc.get(idDe(g.move_id)) || 0) + (Number(g.balance) || 0));
+  for (const l of sinImpuesto) if (importaciones.has(idDe(l.move_id)) && RE_LINEA_IVA.test(String(l.name || ""))) ivaDoc.set(idDe(l.move_id), (ivaDoc.get(idDe(l.move_id)) || 0) + (Number(l.balance) || 0));
+  if (db && db.duas) {
+    const textoDoc = new Map();      // move id → texto donde buscar el número de DUA (nombre, referencia, etiquetas de líneas)
+    for (const x of importaciones.values()) textoDoc.set(x.id, `${x.name || ""} ${x.ref || ""}`);
+    for (const l of sinImpuesto) if (importaciones.has(idDe(l.move_id))) textoDoc.set(idDe(l.move_id), `${textoDoc.get(idDe(l.move_id)) || ""} ${l.name || ""}`);
+    const norm = t => String(t || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+    const presentada = (cia, per) => { try { const dec = db.declaraciones ? db.declaraciones({ companiaId: cia, impuesto: "150", periodo: per })[0] : null; return dec && dec.estado === "presentada"; } catch { return false; } };
+    const ciasImp = new Set([...importaciones.values()].map(x => idDe(x.company_id)));
+    for (const cia of ciasImp) {
+      const r = { respaldados: [], sinDua: [], pendientes: [], rectificar: [], fechasDistintas: [] };
+      const lista = db.duas({ companiaId: cia }).filter(d => d.estado !== "cerrado");
+      const docs = [...importaciones.values()].filter(x => idDe(x.company_id) === cia);
+      for (const x of docs) {
+        const fechaDoc = String(x.invoice_date || x.date || "").slice(0, 10), fechaCont = String(x.date || "").slice(0, 10), mesDoc = fechaDoc.slice(0, 7);
+        const iva = r2(ivaDoc.get(x.id) || 0), texto = norm(textoDoc.get(x.id));
+        if (fechaDoc && fechaCont && fechaDoc.slice(0, 7) !== fechaCont.slice(0, 7)) r.fechasDistintas.push({ documento: String(x.name || x.ref || x.id), fechaDocumento: fechaDoc, fechaContable: fechaCont });
+        const dua = lista.find(d => d.numero_norm.length >= 6 && texto.includes(d.numero_norm));
+        if (!dua) { r.sinDua.push({ documento: String(x.name || x.ref || x.id), proveedor: nombreDe(x.partner_id) || null, fecha: fechaDoc, iva }); continue; }
+        const mesCredito = mesDoc || mes;
+        if (dua.estado === "pendiente" || dua.documento_id !== x.id) db.respaldarDua(dua.id, { documentoId: x.id, documento: String(x.name || x.ref || x.id), documentoFecha: fechaDoc, documentoIva: iva, mesCredito });
+        r.respaldados.push({ dua: dua.numero, fechaDua: dua.fecha, ivaLista: dua.iva, documento: String(x.name || x.ref || x.id), fecha: fechaDoc, iva, mesCredito, mesOrigen: dua.mes_origen });
+        // el DUA venía de una lista anterior y el mes que toma el crédito ya se presentó: rectificar
+        if (mesCredito < mes && presentada(cia, mesCredito)) r.rectificar.push({ dua: dua.numero, documento: String(x.name || x.ref || x.id), mesCredito, iva });
+      }
+      for (const d of db.duas({ companiaId: cia, estado: "pendiente" })) r.pendientes.push({ dua: d.numero, fecha: d.fecha, iva: d.iva, mesOrigen: d.mes_origen, meses: Math.max(0, (Number(mes.slice(0, 4)) - Number(d.mes_origen.slice(0, 4))) * 12 + Number(mes.slice(5, 7)) - Number(d.mes_origen.slice(5, 7))) });
+      duas.set(cia, r);
+    }
+    // compañías con DUA pendientes pero sin documentos de agencia este mes: igual se listan
+    for (const d of db.duas({ estado: "pendiente" })) if (!duas.has(d.compania_id)) duas.set(d.compania_id, { respaldados: [], sinDua: [], rectificar: [], fechasDistintas: [], pendientes: db.duas({ companiaId: d.compania_id, estado: "pendiente" }).map(x => ({ dua: x.numero, fecha: x.fecha, iva: x.iva, mesOrigen: x.mes_origen, meses: Math.max(0, (Number(mes.slice(0, 4)) - Number(x.mes_origen.slice(0, 4))) * 12 + Number(mes.slice(5, 7)) - Number(x.mes_origen.slice(5, 7))) })) });
   }
   const agIvaEnCosto = cia => {
     const k = `${cia}|iva-importacion|purchase`;
@@ -371,6 +409,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
       comprasInusuales: comprasInusuales.get(cia) || [],
       destinoCompras: ficha?.particularidades?.destinoCompras || "no", ventasExentasFijas: vef || 0,
       sinIvaSinClasificar: (() => { const s = sinIvaSinClasificar.get(cia); const f = m => [...m.values()].filter(e => Math.abs(e.base) > 0.005).map(e => ({ ...e, base: r2(e.base), documentos: e.documentos.size })).sort((a, b) => b.base - a.base); return s ? { compras: f(s.compras), ventas: f(s.ventas) } : { compras: [], ventas: [] }; })(),
+      duas: duas.get(cia) || null,
       importacionesSinClave: porCompania.has(cia) && (porCompania.get(cia).documentos.size || porCompania.get(cia).autorrepercusion.size) ? (r => ({ documentos: r.documentos.size, iva: r2(r.iva), ivaEnCosto: r2(r.ivaEnCosto), cuentas: [...r.cuentas], ejemplos: r.ejemplos, autorrepercusion: r.autorrepercusion.size }))(porCompania.get(cia)) : null,
       comprasSinComprobante: sinComprobante.has(cia) ? { documentos: sinComprobante.get(cia).documentos.size, base: r2(sinComprobante.get(cia).base), impuesto: r2(sinComprobante.get(cia).impuesto), ejemplos: sinComprobante.get(cia).ejemplos } : null,
       sinClasificar: desconocidos, exentasComo01, especiales, campoEstadoHacienda: campoMH, estadosSinAceptar: [...estadosVistos].join(", "),
