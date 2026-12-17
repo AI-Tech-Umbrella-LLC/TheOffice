@@ -196,8 +196,12 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   // El portal calcula el crédito como base × tarifa; Odoo redondea el IVA línea por línea. Con derecho
   // pleno esa diferencia de céntimos daba 100,01 %: un factor calculado que pase de 100 por menos de
   // medio punto es 100 (un factor fijado a mano no se toca: si pasa de 100, el juez lo frena).
+  // Con derecho pleno en todas las tarifas de compra (el portal aplica la tarifa completa), el factor es 100 por
+  // definición: la casilla del IVA pagado va en colones enteros y el crédito no, así que en un mes de pocas compras
+  // pequeñas el cociente se aleja de 100 (₡1,43 contra ₡1 daba 143 %) sin que haya nada que corregir.
   let factor = soportado > 0 ? r2(creditoEsperado / soportado * 100) : factorFijo ?? 100;
-  if (factorFijo == null && factor > 100 && factor <= 100.5) factor = 100;
+  const plenoEnTodas = porTarifa.length > 0 && porTarifa.every(x => x.tarifaAplicada === x.tasa);
+  if (factorFijo == null && (plenoEnTodas || (factor > 100 && factor <= 100.5))) factor = 100;
   const tipoFactor = factorFijo != null ? (extra.ficha?.factorTipo || "fijado a mano") : tipoDeFactor(dist);
   c("prop", "credito", "Factor de crédito esperado (%) — lo aplica el portal, solo para control", factor, porTarifa.map(x => ({ impuesto: `compras ${POR_ID[x.tarifa].etiqueta}`, base: x.base, impuesto_monto: x.soportado, tarifa_aplicada: x.tarifaAplicada, credito: x.credito })),
     { porcentaje: true, calculada: propDelMes, confirmada: factorFijo != null, tipo: tipoFactor, fuente: factorFijo != null ? (extra.proporcion != null ? "ajuste de la declaración" : `ficha del cliente (${extra.ficha?.factorAnio || "sin año"})`) : fuenteDist, informativo: true });
@@ -295,7 +299,13 @@ export function juezDeReglas(p) {
     // Error 30: compras sin comprobante electrónico (sin clave): no entran al 150 y no dan crédito. Se avisa
     // para que, si en realidad son facturas electrónicas con la clave sin registrar, se corrija en Odoo.
     const csc = x.comprasSinComprobante;
-    if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito; van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
+    if (csc && (Math.abs(csc.base) > 0.005 || Math.abs(csc.impuesto) > 0.005)) ob("sin-comprobante", "alto", `${csc.documentos} compra${csc.documentos === 1 ? "" : "s"} sin comprobante electrónico (₡${colones(csc.base)} de base, ₡${colones(csc.impuesto)} de IVA) se dejaron fuera del 150: sin clave no hay crédito (salvo el IVA de importaciones, que se respalda con el DUA, y la autorrepercusión, que se revisan aparte); van al 270. Si son facturas electrónicas con la clave sin registrar, corríjalas en Odoo y vuelva a correr.${csc.ejemplos?.length ? ` Ejemplos: ${csc.ejemplos.join(", ")}.` : ""}`);
+    // Error 30 (corrección): documentos sin clave que sí entran. Importaciones: crédito candidato que se concilia
+    // contra el DUA; si el IVA venía en una línea sin impuesto (cargado a costo), además se pide reclasificarlo.
+    const imp = x.importacionesSinClave;
+    if (imp && imp.documentos) ob("importacion", "alto", `${imp.documentos} documento${imp.documentos === 1 ? "" : "s"} de agencia aduanal o con DUA sin clave entr${imp.documentos === 1 ? "ó" : "aron"} como crédito candidato (₡${colones(imp.iva)} de IVA): el IVA de la importación se respalda con el DUA, no con la clave de la agencia. Concílielos contra el DUA antes de presentar.${imp.ejemplos?.length ? ` Ejemplos: ${imp.ejemplos.join(", ")}.` : ""}`);
+    if (imp && Math.abs(imp.ivaEnCosto || 0) > 0.005) ob("iva-mal-ubicado", "alto", `₡${colones(imp.ivaEnCosto)} de IVA de importación están en una línea sin impuesto de Odoo (${(imp.cuentas || []).slice(0, 3).join(", ")}): entran al 13 % como crédito candidato. Reclasifíquelos en Odoo a la cuenta de IVA acreditable.`);
+    if (imp && imp.autorrepercusion) ob("autorepercusion", "alto", `${imp.autorrepercusion} documento${imp.autorrepercusion === 1 ? "" : "s"} con autorrepercusión no tiene${imp.autorrepercusion === 1 ? "" : "n"} la clave de la FEC registrada en Odoo: entraron al 150. Confirme que la FEC se emitió y registre la clave.`);
     // Errores 34–36: lo que el portal pregunta y Odoo no sabe. La respuesta «¿Conoce a qué tipo de ventas destinó
     // las compras?» sale de la ficha (la firma declara «No lo conozco»: compras no identificadas, prorrata); el plugin
     // la fija siempre, nunca deja el valor por defecto del portal (Error 35). Las prácticas del contador se declaran.

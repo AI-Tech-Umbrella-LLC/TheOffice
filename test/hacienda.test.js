@@ -491,6 +491,10 @@ test("El crédito esperado se calcula como el portal: prorrata, tarifa reducida 
   // crédito «como el portal» es 130 000 y el factor daba 100,01 %; es 100 y el juez no lo frena
   const redondeo = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 2000000, impuesto: 260000, documentos: 2 }, { ...compras13, impuesto: 129985 }], extra: {} });
   assert.equal(redondeo.totales.proporcion, 100); assert.ok(!juezDeReglas(redondeo).observaciones.some(o => o.regla === "factor"));
+  // factor en 100,01 (log 8-dic y revisión de Victor del 15-dic): con derecho pleno, un mes de pocas compras pequeñas
+  // se aleja de 100 porque el IVA pagado va en colones enteros (₡1,43 → ₡1) y el crédito no: daba 143 % y alerta roja; sigue siendo 100
+  const chico = paquete150({ compania: "A", companiaId: 13, periodo: "2026-09", agregados: [{ impuestoId: 1, nombre: "13% v", tarifa: "13", tasa: 13, derecho: true, uso: "sale", base: 2000000, impuesto: 260000, documentos: 2 }, { ...compras13, base: 11, impuesto: 1.43 }], extra: {} });
+  assert.equal(chico.totales.proporcion, 100); assert.ok(!juezDeReglas(chico).observaciones.some(o => o.regla === "factor"));
   const fichaMal = paquete150({ compania: "IDS", companiaId: 13, periodo: "2026-09", agregados: [compras13], extra: { ficha: { factor: 100.3, factorAnio: "2025" } } });
   assert.ok(juezDeReglas(fichaMal).observaciones.some(o => o.regla === "factor" && /fuera de 0–100/.test(o.texto)), "un factor de ficha mayor a 100 sí se frena");
   // la ficha dice que las exentas de este cliente SÍ dan derecho a crédito → deja de ser prorrata
@@ -708,4 +712,56 @@ test("La ficha de IVA guarda los montos con decimales tal cual, vengan como núm
   hacienda.guardarFicha({ db, companiaId: 1, datos: { saldo_favor: "1.500.000" }, quien: "victor", companias });
   assert.equal(db.fichaIva(1).saldo_favor, 1500000);
   assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { saldo_favor: "-5" }, quien: "victor", companias }).error, /saldo_favor/);
+});
+
+test("Error 30 (corrección): una compra sin clave de agencia aduanal o con DUA que trae IVA entra como crédito candidato; el IVA cargado a costo entra al 13 % y se pide reclasificar; la autorrepercusión sin clave no se aparta", async () => {
+  const datos = instancia();
+  const C1 = [1, "Ceiba"], AGENCIA = [20, "Agencia Aduanal Uno"], PROV = [10, "Proveedor Uno"], TAR = [6, "IVA 13% servicios del exterior"];
+  datos["res.partner"].push({ id: 20, name: "Agencia Aduanal Uno", vat: "3101000099" });
+  datos["account.tax"].push({ id: 6, name: "IVA 13% servicios del exterior", amount: 13, amount_type: "percent", type_tax_use: "purchase", company_id: C1 });
+  datos["account.account"].push({ id: 610, name: "Costo de ventas fletes", account_type: "expense_direct_cost" });
+  const mv = (id, extra) => ({ id, company_id: C1, move_type: "in_invoice", state: "posted", date: "2026-02-20", invoice_date: "2026-02-20", e_key: false, amount_untaxed: 0, reversed_entry_id: false, ...extra });
+  const ln = (id, m, extra) => ({ id, company_id: C1, move_id: [m, `M${m}`], move_type: "in_invoice", date: "2026-02-20", parent_state: "posted", tax_ids: [], tax_line_id: false, account_id: [600, "Gastos"], ...extra });
+  datos["account.move"].push(
+    mv(80, { partner_id: AGENCIA, name: "REI-001" }),                  // reintegro de la agencia: el IVA del DUA en una línea sin impuesto, cargado a costo
+    mv(81, { partner_id: PROV, name: "DOC-81", ref: "DUA 005-2026-000123" }),   // menciona un DUA y trae IVA con impuesto de Odoo
+    mv(82, { partner_id: AGENCIA, name: "REI-002" }),                  // de la agencia pero sin IVA: sigue fuera
+    mv(83, { partner_id: PROV, name: "FEC-83" }));                     // servicio del exterior con autorrepercusión, FEC sin clave en Odoo
+  datos["account.move.line"].push(
+    ln(1800, 80, { balance: 20000, account_id: [610, "Costo de ventas fletes"], name: "Flete" }),
+    ln(1801, 80, { balance: 13000, account_id: [610, "Costo de ventas fletes"], name: "IMP. SOBRE EL VALOR AGREGADO LEY 9635" }),
+    ln(1810, 81, { balance: 100000, tax_ids: [2] }), ln(1811, 81, { balance: 13000, tax_line_id: T13C, account_id: [210, "IVA por pagar"] }),
+    ln(1820, 82, { balance: 15000, account_id: [610, "Costo de ventas fletes"], name: "Honorarios de agencia" }),
+    ln(1830, 83, { balance: 200000, tax_ids: [6] }), ln(1831, 83, { balance: 26000, tax_line_id: TAR, account_id: [210, "IVA por pagar"] }));
+  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
+  const p = r.paquetes.find(x => x.impuesto === "150" && x.companiaId === 1), c = Object.fromEntries(p.casillas.map(x => [x.id, x.monto]));
+  assert.equal(c.s13, 52000 + 13000 + 13000 + 26000, "el IVA del DUA (con impuesto de Odoo y cargado a costo) y el de la autorrepercusión entran como crédito");
+  assert.deepEqual({ ...p.extra.importacionesSinClave, ejemplos: undefined, cuentas: undefined }, { documentos: 2, iva: 26000, ivaEnCosto: 13000, cuentas: undefined, ejemplos: undefined, autorrepercusion: 1 });
+  assert.deepEqual({ ...p.extra.comprasSinComprobante, ejemplos: undefined }, { documentos: 1, base: 50000, impuesto: 6500, ejemplos: undefined }, "la compra sin clave común sigue apartada");
+  assert.equal(p.totales.autorepercusion, 26000, "la autorrepercusión sin clave no se aparta");
+  const obs = p.juez.observaciones;
+  assert.ok(obs.some(o => o.regla === "importacion" && /DUA/.test(o.texto) && /REI-001/.test(o.texto)));
+  assert.ok(obs.some(o => o.regla === "iva-mal-ubicado" && /Costo de ventas fletes/.test(o.texto)));
+  assert.ok(obs.some(o => o.regla === "sin-comprobante" && /DUA/.test(o.texto)), "el aviso ya no dice que sin clave nunca hay crédito");
+  assert.ok(!obs.some(o => o.regla === "importacion" && /REI-002/.test(o.texto)), "sin IVA no es crédito candidato");
+});
+
+test("Error 30 (corrección): la agencia aduanal también se reconoce por la ficha del cliente, aunque su nombre no lo diga", async () => {
+  const datos = instancia();
+  datos["res.partner"].push({ id: 21, name: "Servicios Logísticos B", vat: "3101000088" });
+  datos["account.move"].push({ id: 90, company_id: [1, "Ceiba"], move_type: "in_invoice", state: "posted", date: "2026-02-21", invoice_date: "2026-02-21", partner_id: [21, "Servicios Logísticos B"], name: "R-90", e_key: false, amount_untaxed: 0, reversed_entry_id: false });
+  datos["account.move.line"].push({ id: 1900, company_id: [1, "Ceiba"], move_id: [90, "R-90"], move_type: "in_invoice", date: "2026-02-21", parent_state: "posted", tax_ids: [2], tax_line_id: false, balance: 10000, account_id: [600, "Gastos"] },
+    { id: 1901, company_id: [1, "Ceiba"], move_id: [90, "R-90"], move_type: "in_invoice", date: "2026-02-21", parent_state: "posted", tax_ids: [], tax_line_id: T13C, balance: 1300, account_id: [210, "IVA por pagar"] });
+  const sinFicha = await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
+  assert.equal(sinFicha.paquetes.find(x => x.impuesto === "150").extra.importacionesSinClave, null, "sin ficha ni nombre de agencia: sigue fuera");
+  const db = new BaseDeDatos(":memory:");
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { agencias_aduanales: "3-101-000088, 3-101-000088" }, quien: "victor", companias: [{ id: 1, name: "Ceiba" }] });
+  assert.deepEqual(f.ficha.particularidades.agenciasAduanales, ["3101000088"], "la cédula se guarda sin guiones y sin repetir");
+  const conFicha = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  assert.equal(conFicha.paquetes.find(x => x.impuesto === "150").extra.importacionesSinClave.documentos, 1);
+  // Error 31 sobre Error 30: si el cliente decidió no declarar ese documento, no entra como crédito de importación
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { excluidas_por_cliente: [{ documento: "R-90", nota: "Ficticio: el cliente no lo declara", autorizo: "gerente del cliente" }] }, quien: "victor", companias: [{ id: 1, name: "Ceiba" }] });
+  const excl = (await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db })).paquetes.find(x => x.impuesto === "150");
+  assert.equal(excl.extra.importacionesSinClave, null, "la excluida no cuenta como importación");
+  assert.deepEqual(excl.extra.excluidasPorCliente.map(e => [e.documento, e.impuesto]), [["R-90", 1300]]);
 });

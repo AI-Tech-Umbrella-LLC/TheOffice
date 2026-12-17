@@ -160,6 +160,13 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     }
     limpio.particularidades = { ...partic(), excluidasPorCliente: lista.length ? lista : null };
   }
+  // Error 30 (corrección): agencias aduanales del cliente (id del contacto en Odoo o cédula). Sus documentos sin clave
+  // que traen IVA entran como crédito candidato de importación (se concilia contra el DUA).
+  if ("agencias_aduanales" in d) {
+    const v = d.agencias_aduanales == null || d.agencias_aduanales === "" ? [] : Array.isArray(d.agencias_aduanales) ? d.agencias_aduanales : String(d.agencias_aduanales).split(/[,;\n]/);
+    const lista = [...new Set(v.map(x => String(x).replace(/[^\dA-Za-z]/g, "")).filter(Boolean))];
+    limpio.particularidades = { ...partic(), agenciasAduanales: lista.length ? lista : null };
+  }
   if ("saldo_favor" in d) { const n = leerMonto(d.saldo_favor ?? 0); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }
   if ("saldo_fuente" in d) limpio.saldo_fuente = String(d.saldo_fuente || "").slice(0, 200) || null;

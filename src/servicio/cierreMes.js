@@ -66,10 +66,27 @@ function contexto(db, mes) {
   ctx.activosReg = db.activos({ estado: "activo" });
   ctx.extractoPorCia = porCompania(db.lineasExtracto({ limite: 200000 }).filter(l => l.fecha && l.fecha.startsWith(mes)));
   ctx.declaraciones = db.declaraciones({ periodo: mes, impuesto: "150" }).filter(d => d.periodo === mes);
+  // La ficha se lee al evaluar (no se guarda en la memoria del contexto): cambiar el factor no abre corrida.
+  ctx.fichaIva = id => (db.fichaIva ? db.fichaIva(id) : null);
   return ctx;
 }
 const delMes = (res, mes) => res && res.mes === mes;
 const asiento = (ctx, clave, ciaId) => (ctx.asientosPorCia.get(ciaId) || []).filter(a => a.clave === clave).sort((a, b) => b.id - a.id)[0] || null;
+
+// Neto del IVA del mes con el factor de crédito aplicado. Una corrida vieja de Cierre (sin débito ni crédito por
+// separado) se deja como vino. sinFactor: hay crédito, ventas con tarifa distinta de la general o exentas no se
+// pueden ver aquí, y nadie ha confirmado el factor: se avisa, no se inventa.
+export function proporcionIva(i, ciaId, ctx) {
+  const r2 = x => Math.round(x * 100) / 100;
+  if (i.credito == null || i.debito == null) return { neto: n(i.neto), factor: null, sinFactor: false };
+  const ficha = ctx.fichaIva ? ctx.fichaIva(ciaId) : null;
+  const decl = (ctx.declaraciones || []).find(d => d.compania_id === ciaId);
+  const dProp = decl?.paquete?.totales?.proporcion;
+  const factor = ficha?.factor != null ? Number(ficha.factor) : dProp != null ? Number(dProp) : null;
+  const fuente = ficha?.factor != null ? `la ficha${ficha.factor_anio ? ` (${ficha.factor_anio})` : ""}` : "la declaración del mes";
+  const credito = n(i.credito), acreditable = factor != null ? r2(credito * Math.min(100, Math.max(0, factor)) / 100) : credito;
+  return { neto: r2(n(i.debito) - acreditable), factor, fuente, acreditable, gasto: r2(credito - acreditable), sinFactor: factor == null && credito > 0 };
+}
 
 function evaluar(it, cia, ctx) {
   const { mes } = ctx, nombre = cia.name;
@@ -144,7 +161,14 @@ function evaluar(it, cia, ctx) {
       const obs = [];
       if (n(i.malUbicado)) obs.push(`₡${colones(i.malUbicado)} de IVA en cuentas que no son de IVA`);
       if (i.declarado && (Math.abs(n(i.declarado.difDebito)) > 1000 || Math.abs(n(i.declarado.difCredito)) > 1000)) obs.push("diferencia con el Reporte IVA");
-      return obs.length ? pend(obs.join("; ") + ".") : ok(`${i.resultado === "a pagar" ? "A pagar" : "A favor"} ₡${colones(Math.abs(i.neto))}.`);
+      // El portal no acredita todo el IVA pagado: lo multiplica por el factor de crédito (prorrata o tarifa
+      // reducida). Sin aplicarlo, una compañía con ventas exentas o al 4 %/1 % salía «a favor» en el cierre y «a
+      // pagar» en la declaración. El factor sale de la ficha del cliente o, si no lo tiene, de la declaración del mes.
+      const p = proporcionIva(i, cia.id, ctx);
+      const res = p.neto >= 0 ? "A pagar" : "A favor";
+      const detalle = `${res} ₡${colones(Math.abs(p.neto))}${p.factor != null && p.factor < 100 ? ` (crédito al ${p.factor} %: ₡${colones(p.acreditable)} acreditable, ₡${colones(p.gasto)} a gasto para utilidades; factor de ${p.fuente})` : ""}.`
+        + (p.sinFactor ? " Supone el 100 % del IVA pagado: el factor de crédito no está en la ficha ni en la declaración del mes." : "");
+      return obs.length ? pend(obs.join("; ") + `. ${detalle}`) : ok(detalle);
     }
     case "cambiario": {
       if (!delMes(ctx.cambiario, mes)) return sinDatos("Diferencial cambiario");
