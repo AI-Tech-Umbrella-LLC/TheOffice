@@ -370,6 +370,10 @@ export function crearApi(opciones) {
   });
   // La ficha de IVA de cada cliente y el libro de saldos; y el carril alterno (resumen subido) para los que no salen de Odoo
   ruta("GET", "/api/hacienda/fichas", (q, p, c, quien, ctx) => hacienda.fichasConFactor({ db: ctx.db, companias: companiasDe(ctx) }));
+  // Arrastre de DUA: la lista mensual del cliente (CSV) y su estado
+  ruta("GET", "/api/hacienda/duas", (q, p, c, quien, ctx) => hacienda.duasDe({ db: ctx.db, companiaId: q.compania ? Number(q.compania) : null, estado: q.estado || null }));
+  ruta("POST", "/api/hacienda/duas/importar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.importarDuas({ db: ctx.db, companiaId: cuerpo.companiaId ?? cuerpo.compania, texto: cuerpo.texto, mes: cuerpo.mes || null, quien, probar: cuerpo.probar === true }); return r.error ? error(400, r.error) : r; });
+  ruta("POST", "/api/hacienda/duas/:id/cerrar", (q, p, cuerpo, quien, ctx) => { try { ctx.db.cerrarDua(Number(p.id), quien, cuerpo.notas || null); return { ok: true }; } catch (e) { return error(404, e.message); } });
   ruta("GET", "/api/hacienda/fichas/:compania", (q, p, c, quien, ctx) => ctx.db.fichaIva(Number(p.compania)) || error(404, "Sin ficha para esa compañía."));
   ruta("POST", "/api/hacienda/fichas/:compania", (q, p, cuerpo, quien, ctx) => { const r = hacienda.guardarFicha({ db: ctx.db, companiaId: Number(p.compania), datos: cuerpo, quien, companias: companiasDe(ctx) }); return r.error ? error(400, r.error) : r; });
   ruta("POST", "/api/hacienda/importar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.importarResumen({ db: ctx.db, texto: cuerpo.texto, periodo: cuerpo.periodo || null, quien, companias: companiasDe(ctx), probar: cuerpo.probar === true }); return r.error ? error(400, r.error) : r; });
