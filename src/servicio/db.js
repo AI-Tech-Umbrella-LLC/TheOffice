@@ -522,6 +522,59 @@ export class BaseDeDatos {
       actualizado_por TEXT, actualizado_en TEXT
     )`);
   }
+  // DUA de importación por cliente (revisión de Victor, 15-dic): la lista mensual que manda el cliente (IDS: Excel;
+  // Purple Bay: carpeta de importaciones). La Oficina la cruza con los documentos de la agencia aduanal que traen el
+  // IVA: respaldado → crédito en el mes del documento de la agencia; sin documento → pendiente, pasa al mes siguiente.
+  #tablaDuas() {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS duas (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      compania_id INTEGER NOT NULL,
+      numero      TEXT NOT NULL,            -- como lo da el cliente
+      numero_norm TEXT NOT NULL,            -- solo dígitos y letras, para cruzar
+      fecha       TEXT,                     -- fecha del DUA
+      iva         REAL,                     -- IVA del DUA según la lista
+      mes_origen  TEXT NOT NULL,            -- AAAA-MM de la lista en que apareció
+      estado      TEXT NOT NULL DEFAULT 'pendiente',   -- pendiente | respaldado | cerrado
+      documento_id INTEGER, documento TEXT, documento_fecha TEXT, documento_iva REAL,
+      mes_credito TEXT,                     -- AAAA-MM en que el IVA entró al 150 (mes del documento de la agencia)
+      notas       TEXT, creado_por TEXT, creado_en TEXT NOT NULL, actualizado_en TEXT,
+      UNIQUE (compania_id, numero_norm)
+    )`);
+  }
+  static normDua(n) { return String(n || "").toUpperCase().replace(/[^0-9A-Z]/g, ""); }
+  duas({ companiaId = null, estado = null } = {}) {
+    this.#tablaDuas();
+    const cond = [], p = [];
+    if (companiaId) { cond.push("compania_id=?"); p.push(companiaId); }
+    if (estado) { cond.push("estado=?"); p.push(estado); }
+    return this.todos(`SELECT * FROM duas${cond.length ? " WHERE " + cond.join(" AND ") : ""} ORDER BY estado, fecha, numero`, ...p);
+  }
+  // Carga una lista: los que ya existen no se duplican (se completan fecha e IVA si faltaban). Devuelve cuántos entraron.
+  cargarDuas(companiaId, filas, mesOrigen, quien) {
+    this.#tablaDuas();
+    let nuevos = 0, repetidos = 0; const ahora = this.#ahora();
+    this.transaccion(() => {
+      for (const f of filas) {
+        const norm = BaseDeDatos.normDua(f.numero); if (!norm) continue;
+        const existe = this.uno("SELECT id, fecha, iva FROM duas WHERE compania_id=? AND numero_norm=?", companiaId, norm);
+        if (existe) { repetidos++; this.correr("UPDATE duas SET fecha=COALESCE(fecha, ?), iva=COALESCE(iva, ?), actualizado_en=? WHERE id=?", f.fecha ?? null, f.iva ?? null, ahora, existe.id); continue; }
+        this.correr("INSERT INTO duas (compania_id, numero, numero_norm, fecha, iva, mes_origen, estado, notas, creado_por, creado_en) VALUES (?,?,?,?,?,?,'pendiente',?,?,?)", companiaId, String(f.numero).trim(), norm, f.fecha ?? null, f.iva ?? null, mesOrigen, f.notas ?? null, quien, ahora);
+        nuevos++;
+      }
+    });
+    if (nuevos) this.auditar(quien, "cargar-duas", "compania", companiaId, { nuevos, repetidos, mes: mesOrigen });
+    return { nuevos, repetidos };
+  }
+  respaldarDua(id, { documentoId, documento, documentoFecha, documentoIva, mesCredito }) {
+    this.#tablaDuas();
+    this.correr("UPDATE duas SET estado='respaldado', documento_id=?, documento=?, documento_fecha=?, documento_iva=?, mes_credito=?, actualizado_en=? WHERE id=?", documentoId ?? null, documento ?? null, documentoFecha ?? null, documentoIva ?? null, mesCredito ?? null, this.#ahora(), id);
+  }
+  cerrarDua(id, quien, notas = null) {
+    this.#tablaDuas();
+    const d = this.uno("SELECT * FROM duas WHERE id=?", id); if (!d) throw new Error("No existe ese DUA.");
+    this.correr("UPDATE duas SET estado='cerrado', notas=COALESCE(?, notas), actualizado_en=? WHERE id=?", notas, this.#ahora(), id);
+    this.auditar(quien, "cerrar-dua", "compania", d.compania_id, { dua: d.numero, notas });
+  }
   fichaIva(companiaId) { const f = this.uno("SELECT * FROM fichas_iva WHERE compania_id=?", companiaId); return f ? this.#filaFicha(f) : null; }
   fichasIva() { return this.todos("SELECT * FROM fichas_iva ORDER BY compania").map(f => this.#filaFicha(f)); }
   #filaFicha(f) { const j = k => (f[k] ? JSON.parse(f[k]) : null); return { ...f, ventas_sin_iva: j("ventas_sin_iva") || {}, particularidades: j("particularidades") || {} }; }
