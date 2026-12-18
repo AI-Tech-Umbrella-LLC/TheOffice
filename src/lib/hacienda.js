@@ -343,7 +343,16 @@ export function juezDeReglas(p) {
     // crédito: el contador decide si se declara (en un caso real, una sola factura del grupo era el 75 % de las
     // compras y volteaba la declaración de impuesto a pagar a saldo a favor).
     const inus = Array.isArray(x.comprasInusuales) ? x.comprasInusuales : [];
-    if (inus.length) ob("compra-inusual", "critico", `${inus.length} compra${inus.length === 1 ? "" : "s"} por confirmar antes de tomarla${inus.length === 1 ? "" : "s"} como crédito: ${inus.slice(0, 4).map(c => `${c.documento} de ${c.proveedor}, ₡${colones(c.base)} (${c.motivo})`).join("; ")}${inus.length > 4 ? "; …" : ""}. Si no se declara, apruebe con el ajuste correspondiente o excluya el documento en Odoo.`);
+    // Revisión de Victor (15-dic), opción mixta: rojo solo si la compra es inusualmente grande o si sin ella cambia el
+    // resultado (impuesto a pagar ↔ saldo a favor); amarillo si es de una relacionada y no cambia el resultado.
+    const netoDecl = (cas.pagar?.monto || 0) - (cas.favor?.monto || 0), factorDecl = cas.prop?.monto ?? 100;
+    const cambiaResultado = c => { const sin = netoDecl + (Number(c.iva) || 0) * factorDecl / 100; return (netoDecl > 0.005) !== (sin > 0.005); };
+    const lista = c => `${c.documento} de ${c.proveedor}, ₡${colones(c.base)} (${c.motivo})`;
+    const rojas = inus.filter(c => c.grande !== false || cambiaResultado(c)), amarillas = inus.filter(c => !rojas.includes(c));
+    if (rojas.length) ob("compra-inusual", "critico", `${rojas.length} compra${rojas.length === 1 ? "" : "s"} por confirmar antes de tomarla${rojas.length === 1 ? "" : "s"} como crédito: ${rojas.slice(0, 4).map(c => `${lista(c)}${c.grande === false && cambiaResultado(c) ? "; sin ella cambia el resultado" : ""}`).join("; ")}${rojas.length > 4 ? "; …" : ""}. Si no se declara por decisión del cliente, márquela así en la ficha (con nota y quién lo autorizó).`);
+    if (amarillas.length) ob("compra-relacionada", "alto", `${amarillas.length} compra${amarillas.length === 1 ? "" : "s"} a empresas relacionadas que no cambia${amarillas.length === 1 ? "" : "n"} el resultado: ${amarillas.slice(0, 4).map(lista).join("; ")}${amarillas.length > 4 ? "; …" : ""}. Confirme que se declara${amarillas.length === 1 ? "" : "n"}.`);
+    const excl = Array.isArray(x.excluidasPorCliente) ? x.excluidasPorCliente : [];
+    if (excl.length) ob("excluida-por-cliente", "info", `${excl.length} documento${excl.length === 1 ? "" : "s"} no se declara${excl.length === 1 ? "" : "n"} por decisión del cliente (fuera del 150): ${excl.slice(0, 4).map(e => `${e.documento} de ${e.proveedor}, ₡${colones(e.impuesto)} de IVA${e.nota ? ` — ${e.nota}` : ""}${e.autorizo ? ` (autorizó: ${e.autorizo})` : ""}`).join("; ")}${excl.length > 4 ? "; …" : ""}.`);
     // Error 28: cero ventas en facturas con compras o con ingresos del mes en asientos del diario (p. ej. un
     // asiento resumen de ventas): la Oficina no ve esas ventas y declararía saldo a favor. Se frena en rojo.
     const fuera = Number(x.ingresosFueraDeFacturas) || 0;
