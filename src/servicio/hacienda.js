@@ -143,6 +143,23 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     if (!Number.isFinite(n) || n < 0) return { error: "ventas_exentas_fijas: colones, cero o más (0 = ninguna)." };
     limpio.particularidades = { ...partic(), ventasExentasFijas: n || null };
   }
+  // Error 31: empresas relacionadas del cliente (cédula o id del contacto en Odoo) y documentos que no se declaran por
+  // decisión del cliente (documento, nota y quién lo autorizó: sin nota o sin autorización no se acepta).
+  if ("relacionadas" in d) {
+    const v = d.relacionadas == null || d.relacionadas === "" ? [] : Array.isArray(d.relacionadas) ? d.relacionadas : String(d.relacionadas).split(/[,;\n]/);
+    const lista = [...new Set(v.map(x => String(x).replace(/[^\dA-Za-z]/g, "")).filter(Boolean))];
+    limpio.particularidades = { ...partic(), relacionadas: lista.length ? lista : null };
+  }
+  if ("excluidas_por_cliente" in d) {
+    const v = Array.isArray(d.excluidas_por_cliente) ? d.excluidas_por_cliente : d.excluidas_por_cliente ? [d.excluidas_por_cliente] : [];
+    const lista = [];
+    for (const e of v) {
+      const documento = String(e?.documento || "").trim(), nota = String(e?.nota || "").trim().slice(0, 500), autorizo = String(e?.autorizo || "").trim().slice(0, 120);
+      if (!documento || !nota || !autorizo) return { error: "excluidas_por_cliente: cada documento lleva documento, nota y autorizo (quién lo autorizó)." };
+      lista.push({ documento, nota, autorizo, registro: e.registro || quien || null, fecha: e.fecha || new Date().toISOString().slice(0, 10) });
+    }
+    limpio.particularidades = { ...partic(), excluidasPorCliente: lista.length ? lista : null };
+  }
   // Error 30 (corrección): agencias aduanales del cliente (id del contacto en Odoo o cédula). Sus documentos sin clave
   // que traen IVA entran como crédito candidato de importación (se concilia contra el DUA).
   if ("agencias_aduanales" in d) {
