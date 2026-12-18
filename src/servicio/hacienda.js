@@ -104,7 +104,13 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     for (const [k, val] of Object.entries(v)) { if (!["ex", "0sd", "0cd"].includes(k)) return { error: `ventas_sin_iva: clases ex, 0sd, 0cd.` }; if (val && !["con", "sin"].includes(val)) return { error: "ventas_sin_iva: con o sin (derecho a crédito)." }; }
     limpio.ventas_sin_iva = Object.fromEntries(Object.entries(v).filter(([, val]) => val));
   }
-  if ("particularidades" in d) limpio.particularidades = d.particularidades && typeof d.particularidades === "object" ? d.particularidades : {};
+  // particularidades se funde con lo que ya había (la pantalla manda solo «notas»; el plugin, lo suyo): una clave en null
+  // borra esa particularidad; para vaciar todo, mandar particularidades: {} junto con reemplazar_particularidades: true.
+  if ("particularidades" in d) {
+    const nuevas = d.particularidades && typeof d.particularidades === "object" ? d.particularidades : {};
+    limpio.particularidades = d.reemplazar_particularidades ? nuevas : { ...(prev?.particularidades || {}), ...nuevas };
+    for (const k of Object.keys(limpio.particularidades)) if (limpio.particularidades[k] === null) delete limpio.particularidades[k];
+  }
   // Errores 32–33: reglas por proveedor y por cliente para lo que no lleva IVA: { proveedores: { "<cédula o id>": ex|0sd|0cd|exo },
   // clientes: { …: ex|0sd|0cd }, "*" = todos. Se guardan dentro de particularidades.sinIva y se funden con lo que ya había.
   if ("sin_iva" in d) {
@@ -155,6 +161,12 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
   if ("otros_cargos_agencia_iva" in d) {
     const v = d.otros_cargos_agencia_iva, si = v === true || /^(si|sí|s|true|1|x)$/i.test(String(v ?? "").trim());
     limpio.particularidades = { ...partic(), otrosCargosAgenciaIva: si || null };
+  }
+  // Compañía excluida (Victor, 15-dic): compañías de prueba o basura en Odoo, o que la firma no declara. «si» o el
+  // motivo en texto la excluye de Hacienda por completo; «no» o vacío la vuelve a incluir.
+  if ("excluida" in d) {
+    const v = d.excluida, txt = String(v ?? "").trim(), no = v === false || v == null || /^(no|n|false|0)$/i.test(txt) || txt === "";
+    limpio.particularidades = { ...partic(), excluida: no ? null : /^(si|sí|s|true|1|x)$/i.test(txt) || v === true ? true : txt.slice(0, 200) };
   }
   if ("saldo_favor" in d) { const n = leerMonto(d.saldo_favor ?? 0); if (!Number.isFinite(n) || n < 0) return { error: "saldo_favor: colones, cero o más." }; limpio.saldo_favor = n; if (!("saldo_confirmado_en" in d)) limpio.saldo_confirmado_en = prev?.saldo_confirmado_en || null; }
   if ("saldo_confirmado_en" in d) { if (d.saldo_confirmado_en && !/^\d{4}-\d{2}$/.test(String(d.saldo_confirmado_en))) return { error: "saldo_confirmado_en: periodo AAAA-MM." }; limpio.saldo_confirmado_en = d.saldo_confirmado_en || null; }

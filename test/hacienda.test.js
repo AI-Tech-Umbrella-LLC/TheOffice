@@ -825,3 +825,32 @@ test("«Otros cargos» de la agencia aduanal (ficha): con la marca, el cargo sin
   hacienda.guardarFicha({ db, companiaId: 1, datos: { otros_cargos_agencia_iva: "no" }, quien: "victor", companias });
   assert.equal(db.fichaIva(1).particularidades.otrosCargosAgenciaIva, null);
 });
+
+test("Ficha: una compañía excluida no se declara ni se lista; las particularidades se funden en vez de reemplazarse", async () => {
+  const datos = instancia();
+  const companias = [{ id: 1, name: "Ceiba" }, { id: 2, name: "Prueba 01/01/2000" }];
+  const db = new BaseDeDatos(":memory:");
+  // la pantalla manda solo notas: no debe borrar lo que el plugin guardó
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { agencias_aduanales: "3-101-000077", sin_iva: { proveedores: { "3101000001": "ex" } } }, quien: "victor", companias });
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { particularidades: { notas: "pago diferido" } }, quien: "pantalla", companias });
+  const f1 = db.fichaIva(1).particularidades;
+  assert.deepEqual(f1.agenciasAduanales, ["3101000077"]); assert.equal(f1.notas, "pago diferido"); assert.ok(f1.sinIva && f1.sinIva.proveedores);
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { particularidades: { notas: null } }, quien: "pantalla", companias });
+  assert.equal(db.fichaIva(1).particularidades.notas, undefined, "null borra solo esa clave");
+  assert.deepEqual(db.fichaIva(1).particularidades.agenciasAduanales, ["3101000077"]);
+  // excluida
+  const sin = await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  assert.ok(sin.paquetes.some(p => p.companiaId === 1 && p.impuesto === "150"));
+  const f = hacienda.guardarFicha({ db, companiaId: 1, datos: { excluida: "compañía de prueba" }, quien: "victor", companias });
+  assert.equal(f.ficha.particularidades.excluida, "compañía de prueba");
+  const con = await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  assert.ok(!con.paquetes.some(p => p.companiaId === 1), "excluida: ni 150, ni 270, ni 102");
+  assert.ok(!con.sinDeclaracion.some(x => x.companiaId === 1), "tampoco aparece como «sin declaración»");
+  assert.deepEqual(con.excluidas.map(x => [x.companiaId, x.motivo]), [[1, "compañía de prueba"]]);
+  assert.equal(con.totales.excluidas, 1);
+  assert.ok(con.alertas.some(a => /excluida/.test(a.texto) && /compañía de prueba/.test(a.texto)));
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { excluida: "no" }, quien: "victor", companias });
+  assert.ok(!db.fichaIva(1).particularidades.excluida);
+  const otra = await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  assert.ok(otra.paquetes.some(p => p.companiaId === 1 && p.impuesto === "150"), "vuelve a declararse");
+});

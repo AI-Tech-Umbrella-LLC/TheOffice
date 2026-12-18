@@ -385,10 +385,13 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
 
   // --- Armar los paquetes
   const ajustesDe = (cia, imp, per) => (db && db.ajustesDeclaracion ? db.ajustesDeclaracion(claveDeclaracion(cia, imp, per)) : null) || {};
-  const paquetes = [], sinClasificar = new Map(), sinDeclaracion = [];
+  const paquetes = [], sinClasificar = new Map(), sinDeclaracion = [], excluidas = [];
   const ciasConMovimiento = new Set([...agregados.values()].map(a => a.companiaId));
   for (const [cia, c] of companias) {
     const nombre = c.name;
+    // Compañía excluida en la ficha (revisión de Victor, 15-dic: compañías de prueba o basura en Odoo, o clientes que la
+    // firma no declara): no se prepara ninguna declaración ni se lista como «sin declaración».
+    { const f = db && db.fichaIva ? db.fichaIva(cia) : null; if (f?.particularidades?.excluida) { excluidas.push({ companiaId: cia, compania: nombre, motivo: f.particularidades.excluida === true ? null : String(f.particularidades.excluida) }); continue; } }
     // 150
     const mios = [...agregados.values()].filter(a => a.companiaId === cia);
     const lista = [], desconocidos = [], exentasComo01 = [], especiales = [];
@@ -470,7 +473,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   }
 
   const de = imp => paquetes.filter(p => p.impuesto === imp);
-  const totales = { periodo: mes, companias: companias.size, declaraciones150: de("150").length, declaraciones270: de("270").length, declaraciones102: de("102").length,
+  const totales = { periodo: mes, companias: companias.size - excluidas.length, excluidas: excluidas.length, declaraciones150: de("150").length, declaraciones270: de("270").length, declaraciones102: de("102").length,
     ivaAPagar: r2(de("150").reduce((t, p) => t + p.totales.pagar, 0)), saldosAFavor: r2(de("150").reduce((t, p) => t + p.totales.favor, 0)),
     rojo: paquetes.filter(p => p.juez.semaforo === "rojo").length, amarillo: paquetes.filter(p => p.juez.semaforo === "amarillo").length, verde: paquetes.filter(p => p.juez.semaforo === "verde").length,
     sinClasificar: sinClasificar.size };
@@ -481,12 +484,13 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   if (sinClasificar.size) alertas.push({ nivel: "alto", texto: `${sinClasificar.size} compañías usan impuestos que no se reconocen como tarifa de IVA: hay que revisarlos antes de declarar.`, detalle: [...sinClasificar.entries()].slice(0, 8).map(([cia, xs]) => `${companias.get(cia)?.name}: ${xs.slice(0, 3).join(", ")}`) });
   const rojos = paquetes.filter(p => p.juez.semaforo === "rojo");
   if (rojos.length) alertas.push({ nivel: "alto", texto: `${rojos.length} declaraciones en rojo: el juez de reglas las frena.`, detalle: rojos.slice(0, 8).map(p => `${p.compania} ${p.formulario}: ${p.juez.observaciones.find(o => o.nivel === "critico")?.texto || ""}`) });
+  if (excluidas.length) alertas.push({ nivel: "info", texto: `${excluidas.length} compañía${excluidas.length === 1 ? "" : "s"} excluida${excluidas.length === 1 ? "" : "s"} en la ficha (no se prepara nada): ${excluidas.slice(0, 8).map(x => x.compania + (x.motivo ? ` (${x.motivo})` : "")).join(", ")}${excluidas.length > 8 ? "…" : ""}. Para volver a incluir una, quite la marca en su ficha.`, detalle: [] });
   if (sinDeclaracion.length) alertas.push({ nivel: "info", texto: `${sinDeclaracion.length} compañías sin IVA en ${mes} y sin ficha de IVA: no se preparó declaración. Si están inscritas en IVA, declaran en cero: créeles la ficha (pestaña Hacienda) y la próxima corrida las prepara.`, detalle: sinDeclaracion.slice(0, 10).map(x => x.compania) });
   if (!campoMH) alertas.push({ nivel: "info", texto: "Esta instancia no expone el estado de aceptación en Hacienda por documento: el juez no puede revisar rechazos ni compras sin aceptar.", detalle: [] });
   if (!alertas.length) alertas.push({ nivel: "ok", texto: `Sin movimiento en ${mes}.`, detalle: [] });
 
   return {
     agente: meta.nombre, titulo: `Declaraciones de ${mes}`, corrida: new Date().toISOString(), segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
-    mes, totales, sinDeclaracion, paquetes, resumen: paquetes.map(p => ({ impuesto: p.impuesto, compania: p.compania, companiaId: p.companiaId, periodo: p.periodo, semaforo: p.juez.semaforo, pagar: p.totales.pagar ?? null, favor: p.totales.favor ?? null })), alertas
+    mes, totales, sinDeclaracion, excluidas, paquetes, resumen: paquetes.map(p => ({ impuesto: p.impuesto, compania: p.compania, companiaId: p.companiaId, periodo: p.periodo, semaforo: p.juez.semaforo, pagar: p.totales.pagar ?? null, favor: p.totales.favor ?? null })), alertas
   };
 }
