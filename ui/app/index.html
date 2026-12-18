@@ -1137,7 +1137,7 @@ function panelFichas(){
     '<form class="fila" id="fiForm"><select id="fiCia" required><option value="">compañía…</option>'+opcionesCia()+'</select>'+
     '<input class="f" id="fiOvi" placeholder="nombre exacto en TRIBU-CR" style="flex:1;min-width:200px"><input class="f" id="fiFactor" placeholder="factor % (vacío = calcula)" style="width:170px"><select id="fiTipo"><option value="">tipo de factor…</option><option value="prorrata">prorrata</option><option value="tarifa reducida">tarifa reducida</option><option value="pleno">pleno (100 %)</option><option value="prorrata y tarifa reducida">prorrata y tarifa reducida</option></select>'+
     '<input class="f" id="fiAnio" placeholder="año del factor" style="width:120px"><select id="fiEx"><option value="">exentas: según tarifa</option><option value="con">exentas con derecho a crédito</option><option value="sin">exentas sin derecho</option></select><select id="fi0sd"><option value="">no sujetas: según tarifa</option><option value="con">no sujetas con derecho</option><option value="sin">no sujetas sin derecho</option></select>'+
-    '<input class="f" id="fiSaldo" placeholder="saldo a favor ₡" style="width:140px"><input class="f" id="fiSaldoMes" type="month" title="confirmado a (periodo)"><input class="f" id="fiNotas" placeholder="particularidades (pago diferido, autorepercusión, sucursales, salud…)" style="flex:1;min-width:220px">'+
+    '<input class="f" id="fiSaldo" placeholder="saldo a favor ₡" style="width:140px"><input class="f" id="fiSaldoMes" type="month" title="confirmado a (periodo)"><input class="f" id="fiNotas" placeholder="particularidades (pago diferido, autorepercusión, sucursales, salud…)" style="flex:1;min-width:220px"><select id="fiExcl" title="Excluida: Hacienda no le prepara nada (compañía de prueba o basura en Odoo, o que la firma no declara)"><option value="">excluida: sin cambio</option><option value="si">excluir (no se declara)</option><option value="no">volver a incluir</option></select>'+
     '<button class="b" type="submit">Guardar ficha</button></form><div id="fiTabla">Cargando…</div></section>';
 }
 // Carril alterno: los clientes que no salen de Odoo entran por un resumen CSV (una fila por compañía y periodo).
@@ -1180,7 +1180,7 @@ function pintarFichas(lista){
   var el=$("#fiTabla"); if(!el) return; S.fichas=lista;
   if(!lista.length){ el.innerHTML='<div class="sub">Sin fichas todavía: elija una compañía arriba y guarde la primera.</div>'; return; }
   el.innerHTML=tabla(["Compañía","En el portal","Factor (ficha)","Calculado por la Oficina","Factor año siguiente",{t:"Saldo a favor",n:1},"Confirmado",""], lista.map(function(x){ var f=x.ficha||{}, c=x.calculado, fs=x.factorSiguiente;
-    return [esc(x.compania)+(f.fuente==="resumen"?' <span class="est neutro">resumen</span>':''), '<span class="sub">'+esc(f.nombre_ovi||"—")+'</span>',
+    return [esc(x.compania)+(f.fuente==="resumen"?' <span class="est neutro">resumen</span>':'')+(f.particularidades&&f.particularidades.excluida?' <span class="est critico" title="'+esc(f.particularidades.excluida===true?"excluida":String(f.particularidades.excluida))+'">excluida</span>':''), '<span class="sub">'+esc(f.nombre_ovi||"—")+'</span>',
       f.factor!=null?'<b>'+n(f.factor)+' %</b><div class="sub">'+esc(f.factor_tipo||"")+(f.factor_anio?' · '+esc(f.factor_anio):'')+'</div>':'<span class="sub">se calcula</span>',
       c?n(c.factor)+' %<div class="sub">'+esc(c.tipo||"")+(c.fuente?' · '+esc(c.fuente):'')+' · '+esc(c.periodo)+'</div>':'<span class="sub">—</span>',
       fs?'<b>'+n(fs.factor)+' %</b><div class="sub">'+esc(fs.tipo)+' para '+esc(fs.anio)+(fs.factor>100||fs.factor<0?' <span class="est critico">revisar</span>':'')+'</div>':'<span class="sub">—</span>',
@@ -1514,7 +1514,8 @@ $("#main").addEventListener("submit", function(ev){
   if (ev.target.id==="fiForm"){ ev.preventDefault();
     var cia=$("#fiCia").value; if(!cia) return msg("Elija la compañía.",true);
     var datos={ nombre_ovi:$("#fiOvi").value.trim()||null, factor:$("#fiFactor").value.trim()||null, factor_tipo:$("#fiTipo").value||null, factor_anio:$("#fiAnio").value.trim()||null, ventas_sin_iva:{ ex:$("#fiEx").value||null, "0sd":$("#fi0sd").value||null },
-      saldo_favor:$("#fiSaldo").value.trim()||0, saldo_confirmado_en:$("#fiSaldoMes").value||null, particularidades:{ notas:$("#fiNotas").value.trim()||null } };
+      saldo_favor:$("#fiSaldo").value.trim()||0, saldo_confirmado_en:$("#fiSaldoMes").value||null, particularidades:($("#fiNotas").value.trim()?{ notas:$("#fiNotas").value.trim() }:{}) };
+    if($("#fiExcl").value) datos.excluida=$("#fiExcl").value;
     api("/api/hacienda/fichas/"+cia, datos).then(function(j){ msg("Ficha guardada."+(j.recalculadas?" "+j.recalculadas+" declaración(es) recalculada(s).":"")); cargarFichas(); if(j.recalculadas) cargarHacienda(); }).catch(function(e){ msg(e.message,true); });
     return; }
   if (ev.target.id==="afForm"){ ev.preventDefault();
