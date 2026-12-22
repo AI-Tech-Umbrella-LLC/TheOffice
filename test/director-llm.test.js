@@ -382,3 +382,27 @@ test("modelo retirado: la API dice not found y el Director pasa al modelo por de
   await assert.rejects(d2.responder("¿estado?", { quien: "memo" }), /max_tokens/);
   assert.equal(d2.avisoModelo, null);
 });
+
+test("el Director lanza eeff con empresa, corte y comparativo (nunca sin empresa) y hallazgos resume la última corrida", async () => {
+  const { instanciaOdoo } = await import("./simulado/eeff.js");
+  const raiz = mkdtempSync(join(tmpdir(), "dir-eeff-"));
+  const inst = instanciaOdoo();
+  writeFileSync(join(raiz, "sim.json"), JSON.stringify(inst));
+  mkdirSync(join(raiz, "data"), { recursive: true });
+  writeFileSync(join(raiz, "data", "companias.json"), JSON.stringify(inst["res.company"].map(c => ({ id: c.id, name: c.name }))));
+  const db = new BaseDeDatos(":memory:");
+  const cfg = { ...base, ODOO_SIMULADO: "sim.json", CLAUDE_API_KEY: "x" };
+  const corridas = new Corridas({ db, cfg, raiz, raizProyecto: RAIZ });
+  const director = new DirectorLLM({ db, corridas, cfg, raiz, raizProyecto: RAIZ, fetchImpl: apiFalsa([]) });
+  const sin = await director.ejecutarHerramienta("correr_agente", { agente: "eeff" }, "memo");
+  assert.match(sin.error, /compañía/);
+  const mal = await director.ejecutarHerramienta("correr_agente", { agente: "eeff", empresa: 7, corte: "septiembre" }, "memo");
+  assert.match(mal.error, /AAAA-MM/);
+  const r = await director.ejecutarHerramienta("correr_agente", { agente: "eeff", empresa: 7, corte: "2026-09" }, "memo");
+  assert.equal(r.totales.corte, "2026-09"); assert.equal(r.totales.comparativo, "2025-12"); assert.equal(r.totales.utilidadNeta, 3550000);
+  assert.equal(db.eeffs()[0].quien, "director:memo", "queda quién lo pidió");
+  assert.equal(db.eeffs().length, 1, "el paquete quedó en la pestaña Estados NIIF");
+  const h = await director.ejecutarHerramienta("hallazgos", { agente: "eeff", compania: 7 }, "memo");
+  assert.equal(h.preparados.length, 1); assert.equal(h.preparados[0].controlesError, 0); assert.equal(h.preparados[0].definitivo, true);
+  assert.deepEqual(await director.ejecutarHerramienta("hallazgos", { agente: "eeff", compania: 99 }, "memo").then(x => x.preparados), []);
+});
