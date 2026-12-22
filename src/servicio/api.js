@@ -29,6 +29,7 @@ import * as extractosSrv from "./extractos.js";
 import * as comprobantesSrv from "./comprobantes.js";
 import * as autonomia from "./autonomia.js";
 import * as hacienda from "./hacienda.js";
+import * as eeffSrv from "./eeff.js";
 import * as activosSrv from "./activos.js";
 import * as cierreMes from "./cierreMes.js";
 import { avance, calendario } from "../lib/diferidos.js";
@@ -398,6 +399,24 @@ export function crearApi(opciones) {
   ruta("POST", "/api/hacienda/:id/rechazar", (q, p, cuerpo, quien, ctx) => { if (!String(cuerpo.motivo || "").trim()) return error(400, "Diga por qué."); return { ok: ctx.db.decidirDeclaracion(Number(p.id), "rechazada", quien, cuerpo.motivo) }; });
   ruta("POST", "/api/hacienda/:id/presentada", (q, p, cuerpo, quien, ctx) => { const r = hacienda.registrarPresentacion({ db: ctx.db, id: Number(p.id), cuerpo, quien }); return r.error ? error(r.codigo || 400, r.error) : r; });
   ruta("POST", "/api/hacienda/:id/actualizar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.tomarPaqueteNuevo(Number(p.id), quien) }));
+  // --- Estados financieros NIIF (EEFF): ficha por cliente, preparar por compañía y corte, lista, detalle, revisión y libro Excel
+  ruta("GET", "/api/eeff", (q, p, c, quien, ctx) => ({ eeff: ctx.db.eeffs({ companiaId: q.compania ? Number(q.compania) : null }).map(eeffSrv.resumen), rubros: eeffSrv.rubrosDisponibles(), enCurso: ctx.corridas.enCurso }));
+  ruta("GET", "/api/eeff/fichas", (q, p, c, quien, ctx) => ({ fichas: ctx.db.fichasEeff() }));
+  ruta("GET", "/api/eeff/fichas/:compania", (q, p, c, quien, ctx) => ctx.db.fichaEeff(Number(p.compania)) || error(404, "Sin ficha EEFF para esa compañía."));
+  ruta("POST", "/api/eeff/fichas/:compania", (q, p, cuerpo, quien, ctx) => { const r = eeffSrv.guardarFicha({ db: ctx.db, companiaId: Number(p.compania), datos: cuerpo, quien, companias: companiasDe(ctx) }); return r.error ? error(400, r.error) : r; });
+  ruta("POST", "/api/eeff/preparar", async (q, p, cuerpo, quien, ctx) => {
+    const cia = Number(cuerpo.compania); if (!cia) return error(400, "Elija la compañía.");
+    const args = [`--empresa=${cia}`];
+    for (const k of ["corte", "comparativo"]) if (cuerpo[k]) { if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(cuerpo[k]))) return error(400, `${k}: AAAA-MM.`); args.push(`--${k}=${cuerpo[k]}`); }
+    try {
+      const { corridaId, resumen, resultado } = await ctx.corridas.correr("eeff", args, { quienPide: quien });
+      const d = resumen?.eeff ? ctx.db.eeff(resumen.eeff) : null;
+      return { ok: true, corridaId, id: resumen?.eeff || null, eeff: d ? eeffSrv.resumen(d) : null, totales: resultado.totales, alertas: resultado.alertas };
+    } catch (e) { return error(502, e.message); }
+  });
+  ruta("GET", "/api/eeff/:id", (q, p, c, quien, ctx) => { const d = ctx.db.eeff(Number(p.id)); return d ? { ...eeffSrv.resumen(d), paquete: d.paquete } : error(404, "No existe ese paquete."); });
+  ruta("POST", "/api/eeff/:id/revisar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.revisarEeff(Number(p.id), quien, cuerpo.nota || null) }));
+  ruta("POST", "/api/eeff/:id/borrar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.borrarEeff(Number(p.id), quien) }));
   ruta("POST", "/api/hacienda/notificar", (q, p, cuerpo, quien, ctx) => {
     const para = String(cuerpo.para || ctx.cfg.HACIENDA_NOTIFICAR || "").trim();
     if (!para) return error(400, "Indique a quién va el resumen (o HACIENDA_NOTIFICAR en .env).");
@@ -760,6 +779,16 @@ export function crearApi(opciones) {
         let zip; try { zip = empaquetarPlugin(raizProyecto); } catch (e) { return responder(res, 404, { error: e.message }); }
         res.writeHead(200, cabeceras({ "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${NOMBRE_ARCHIVO}"`, "Content-Length": zip.length, "Cache-Control": "no-store" }));
         return res.end(zip);
+      }
+      // Libro Excel de un paquete de estados NIIF (solo contables): se arma al vuelo desde el paquete guardado.
+      const libro = pathname.match(/^\/api\/eeff\/(\d+)\/libro$/);
+      if (libro && req.method === "GET") {
+        if (usuario && usuario.rol !== "contable") return responder(res, 403, { error: "Su acceso no permite esta descarga." });
+        const d = ctx.db.eeff(Number(libro[1]));
+        if (!d) return responder(res, 404, { error: "No existe ese paquete." });
+        const xlsx = eeffSrv.armarLibro(d.paquete);
+        res.writeHead(200, cabeceras({ "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="${eeffSrv.nombreArchivo(d)}"`, "Content-Length": xlsx.length, "Cache-Control": "no-store" }));
+        return res.end(xlsx);
       }
       if (pathname.startsWith("/api/")) {
         const r = rutas.find(x => x.metodo === req.method && x.re.test(pathname));
