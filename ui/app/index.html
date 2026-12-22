@@ -261,7 +261,7 @@ function api(ruta, cuerpo){
   if ($("#token").value) op.headers["Authorization"]="Bearer "+$("#token").value;
   if (cuerpo !== undefined){ op.method="POST"; op.headers["Content-Type"]="application/json"; op.body=JSON.stringify(cuerpo||{}); }
   return fetch(PREFIJO+ruta, op).then(function(r){ return r.json().then(function(j){
-    if(r.status===401 && j.entrar){ var e=new Error(j.error||"Hace falta entrar."); e.entrar=true; e.inquilino=j.inquilino; e.smtp=j.smtp; throw e; }
+    if(r.status===401 && j.entrar){ var e=new Error(j.error||"Hace falta entrar."); e.entrar=true; e.inquilino=j.inquilino; e.smtp=j.smtp; e.conClaves=j.conClaves; throw e; }
     if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; }); });
 }
 // Pantalla de entrada: correo y contraseña (o enlace por correo). El token del servicio solo aparece la primera
@@ -274,7 +274,7 @@ function pedirEntrada(m, smtp, conClaves){
     '<div class="fila"><button class="b" type="submit">Entrar</button></div><div class="sub" id="cMsg"></div></form>'+
     '<div class="sub" style="margin:14px 0 6px">¿Sin contraseña? Pídasela a su contador: la crea en la pestaña Usuarios y se cambia al entrar. '+(smtp?'Si tiene usuario, también puede pedir un enlace de acceso a su correo.':'')+'</div>'+
     (smtp?'<form id="pedir"><div class="fila"><input class="f" id="pCorreo" type="email" placeholder="su correo" style="flex:1"><button class="b gh" type="submit">Enviarme un enlace</button></div><div class="sub" id="pMsg"></div></form>':"")+
-    (conClaves?'':'<div class="sub" style="margin-top:18px"><b>Primera vez.</b> Esta Oficina todavía no tiene contables con contraseña: cree el primero con el token del servicio (está en las variables del servicio). Los demás usuarios se crean después en la pestaña Usuarios; el token no se vuelve a pedir.</div>'+
+    (conClaves!==false?'':'<div class="sub" style="margin-top:18px"><b>Primera vez.</b> Esta Oficina todavía no tiene contables con contraseña: cree el primero con el token del servicio (está en las variables del servicio). Los demás usuarios se crean después en la pestaña Usuarios; el token no se vuelve a pedir.</div>'+
       '<form id="primero" style="margin-top:8px"><div class="fila"><input class="f" id="fCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required></div>'+
       '<div class="fila"><input class="f" id="fNombre" placeholder="su nombre" style="flex:1" required></div>'+
       '<div class="fila"><input class="f" id="fClave" type="password" placeholder="contraseña nueva (mínimo 10 caracteres)" style="flex:1" autocomplete="new-password" required minlength="10"></div>'+
@@ -583,7 +583,7 @@ function pintarUsuarios(lista){
     var acceso = !u.con_clave ? '<span class="est neutro">solo enlace</span>' : u.clave_temporal ? '<span class="est alto">temporal, sin cambiar</span>' : '<span class="est ok">contraseña</span>';
     return ['<span class="mono">'+esc(u.correo)+'</span>', esc(u.nombre||"—"), '<span class="est '+(u.rol==="contable"?"ok":"neutro")+'">'+esc(u.rol)+'</span>'+(u.activo?"":' <span class="est critico">inactivo</span>'),
       acceso, '<span class="sub">'+fecha(u.ultimo_acceso)+'</span>',
-      u.activo ? '<button class="b gh" data-clave="'+u.id+'">Nueva contraseña</button> <button class="b gh" data-invitar="'+u.id+'">Enlace</button> <button class="b rj" data-desactivar="'+u.id+'">Desactivar</button>' : ""];
+      u.activo ? '<button class="b gh" data-clave="'+u.id+'">Nueva contraseña</button> <button class="b gh" data-invitar="'+u.id+'">Enlace</button> '+(u.rol==="contable"?'<button class="b gh" data-plugin="'+u.id+'" title="Emite un token personal para esta persona y descarga su oficina-hacienda.json">Archivo del plugin</button> ':'')+'<button class="b rj" data-desactivar="'+u.id+'">Desactivar</button>' : ""];
   })) : '<div class="sub">Todavía no hay usuarios. Agregue el primero (contable) con su correo.</div>';
 }
 function mostrarClaveTemporal(j){
@@ -1230,10 +1230,13 @@ function cargarTokens(){ var u=S.estado&&S.estado.usuario; if(!u||u.porToken||u.
 document.addEventListener("submit", function(ev){
   if(ev.target.id!=="nuevoToken") return; ev.preventDefault();
   api("/api/acceso/tokens",{nombre:$("#tkNombre").value.trim()}).then(function(j){
-    cargarTokens(); setTimeout(function(){ var el=$("#tkNuevo"); if(el) el.innerHTML='<div class="aviso">Su token (cópielo ahora; no se vuelve a mostrar):<br><span class="mono" style="user-select:all">'+esc(j.token)+'</span></div>'; },300);
+    S.tokenNuevo=j.token;
+    cargarTokens(); setTimeout(function(){ var el=$("#tkNuevo"); if(el) el.innerHTML='<div class="aviso">Su token (cópielo ahora; no se vuelve a mostrar):<br><span class="mono" style="user-select:all">'+esc(j.token)+'</span><br><button class="b gh" id="tkArchivo" style="margin-top:6px">Descargar oficina-hacienda.json</button> <span class="sub">(va en su carpeta personal, C:\\Users\\&lt;usuario&gt;\\)</span></div>'; },300);
   }).catch(function(e){ msg(e.message,true); });
 });
+function descargarJSON(nombre, obj){ var a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)+"\n"],{type:"application/json"})); a.download=nombre; document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },1000); }
 document.addEventListener("click", function(ev){
+  if(ev.target.id==="tkArchivo"){ var u=S.estado&&S.estado.usuario; descargarJSON("oficina-hacienda.json",{url:location.origin+PREFIJO, token:S.tokenNuevo||"", quien:"plugin ("+((u&&(u.nombre||u.correo))||"")+")"}); return; }
   var b=ev.target.closest&&ev.target.closest("[data-revocar]"); if(!b) return;
   if(!confirm("¿Revocar este token? El plugin que lo use dejará de entrar.")) return;
   api("/api/acceso/tokens/"+b.getAttribute("data-revocar")+"/revocar",{}).then(cargarTokens).catch(function(e){ msg(e.message,true); });
@@ -1756,6 +1759,8 @@ $("#main").addEventListener("click", function(ev){
   else if (t.id==="amProbar"){ var m=$("#amMsg"); m.textContent="Probando…"; m.style.color=""; api("/api/ambientes/probar", datosAmbiente()).then(function(r){ m.textContent="Conecta: "+n(r.companias)+" compañías, usuario "+r.usuario+"."; m.style.color="var(--ok)"; }).catch(function(e){ m.textContent=e.message; m.style.color="var(--critico)"; }); }
   else if (d.invitar){ invitar(d.invitar); }
   else if (d.clave){ if(!confirm("¿Generar una contraseña temporal nueva? Sus sesiones abiertas se cierran.")) return; api("/api/usuarios/"+d.clave+"/clave",{}).then(function(j){ mostrarClaveTemporal(j); api("/api/usuarios").then(pintarUsuarios); }).catch(function(e){ msg(e.message,true); }); }
+  else if (d.plugin){ if(!confirm("¿Emitir un token del plugin para esta persona y descargar su oficina-hacienda.json? Entrégueselo por un canal privado; el archivo lleva el token.")) return;
+    api("/api/usuarios/"+d.plugin+"/plugin",{base:location.origin}).then(function(j){ descargarJSON(j.nombreArchivo, j.archivo); msg("Archivo del plugin descargado para "+(j.para.nombre||j.para.correo)+". Va a C:\\Users\\<usuario>\\ de esa persona."); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.desactivar){ if(!confirm("¿Desactivar este usuario? Sus sesiones se cierran.")) return; api("/api/usuarios/"+d.desactivar+"/desactivar",{}).then(function(){ msg("Desactivado."); api("/api/usuarios").then(pintarUsuarios); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.verCorreo){ ev.preventDefault(); api("/api/correos/"+d.verCorreo).then(function(c){ var f=document.createElement("iframe"); f.className="prev"; f.setAttribute("sandbox",""); f.srcdoc=c.html; var p=$("#corrPrev"); p.innerHTML='<h2 style="margin-top:14px">Vista previa — '+esc(c.para)+'</h2>'; p.appendChild(f); f.scrollIntoView({behavior:"smooth"}); }); }
   else if (d.aprobarCorreo){ api("/api/correos/"+d.aprobarCorreo+"/aprobar",{}).then(function(){ msg("Aprobado."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }

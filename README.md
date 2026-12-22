@@ -43,7 +43,9 @@ escribe en Odoo o manda por correo pasa antes por una persona:
 API en `/api/*` (JSON). Con `SERVICIO_TOKEN` en `.env` o con usuarios con contraseña, **todo** (lectura incluida)
 exige entrar: las personas con correo y contraseña; el plugin y la API con `Authorization: Bearer <token personal>`
 (`ofi_…`, que cada contable crea en Hacienda → «Token para el plugin», se muestra una vez y se revoca uno a uno; lo
-que haga queda a su nombre, y no escribe en Odoo). El `SERVICIO_TOKEN` queda para el primer alta y para clientes
+que haga queda a su nombre, y no escribe en Odoo). Nadie copia tokens a mano: el `oficina-hacienda.json` del plugin
+se descarga ya armado al crear el token, o lo emite un contable para otro contable desde Usuarios → «Archivo del
+plugin» (el token es de la persona que lo recibe; queda auditado quién lo emitió). El `SERVICIO_TOKEN` queda para el primer alta y para clientes
 de máquina (`POST /api/entrar {token}` lo deja en una cookie firmada); con él, `X-Quien` nombra a quien decide.
 
 **Usuarios y contraseñas.** Cada persona entra con su **correo y contraseña**. Un contable la crea en la pestaña

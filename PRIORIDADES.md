@@ -25,7 +25,13 @@
   alterno con balance de comprobación en CSV para clientes fuera de Odoo (QuickBooks/Excel), mismos controles y mismo
   libro. 168 pruebas; 437 fórmulas verificadas con LibreOffice. Detalle en `docs/eeff-niif.md`. *En `main` (PR #25).*
 - **Director lanza `eeff`** (rama `feat/director-eeff`): `correr_agente` acepta `eeff` con `empresa` (obligatoria), `corte` y
-  `comparativo`; `hallazgos eeff` resume la última corrida y lista los paquetes preparados. 169 pruebas.
+  `comparativo`; `hallazgos eeff` resume la última corrida y lista los paquetes preparados. 169 pruebas. *En `main` (PR #26).*
+- **Dominio propio**: `https://oficina.aitechumbrella.com` (CNAME en Squarespace, `IASIMA_DOMINIO` en Railway); la
+  Oficina IASIMA se sirve sin `/t/iasima/`. La URL de Railway sigue viva.
+- **Entrada y archivo del plugin** (rama `fix/entrada-primera-vez`): la pantalla de entrada mostraba el bloque «Primera
+  vez» siempre (no leía `conClaves` del 401); ahora solo cuando el servidor dice que no hay contables con contraseña.
+  `POST /api/usuarios/:id/plugin`: un contable con sesión emite el token de otro contable y descarga su
+  `oficina-hacienda.json`; el propio también se descarga al crear el token. 170 pruebas.
 
 ## Estado anterior (18-dic-2026)
 

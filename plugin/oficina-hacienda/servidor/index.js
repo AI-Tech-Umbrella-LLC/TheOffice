@@ -5,7 +5,7 @@
 // Sin dependencias. No guarda credenciales de Hacienda: el portal lo abre la persona en su propio
 // navegador. Nunca aprueba, aplica, envía ni presenta nada.
 //
-//   OFICINA_URL    https://…up.railway.app/t/iasima  o  http://127.0.0.1:4180
+//   OFICINA_URL    https://oficina.aitechumbrella.com  (o https://…up.railway.app/t/iasima, o http://127.0.0.1:4180)
 //   OFICINA_TOKEN  su token personal (ofi_…, creado en la Oficina → Hacienda → «Token para el plugin»); vacío si corre local sin usuarios
 //   OFICINA_QUIEN  nombre que queda en la auditoría (p. ej. «plugin (Victor)»)
 // Se leen de las variables de entorno de la cuenta y, si no están (o la app no las pasa), del archivo
