@@ -23,7 +23,9 @@
   (tasas de la ficha o de la firma) con la nota que compara contra la estimación registrada; porción corriente de
   préstamos desde la ficha (filas derivadas en la base maestra, nota NIC 1 §69); portada Grupo SIMA en el libro; carril
   alterno con balance de comprobación en CSV para clientes fuera de Odoo (QuickBooks/Excel), mismos controles y mismo
-  libro. 168 pruebas; 437 fórmulas verificadas con LibreOffice. Detalle en `docs/eeff-niif.md`.
+  libro. 168 pruebas; 437 fórmulas verificadas con LibreOffice. Detalle en `docs/eeff-niif.md`. *En `main` (PR #25).*
+- **Director lanza `eeff`** (rama `feat/director-eeff`): `correr_agente` acepta `eeff` con `empresa` (obligatoria), `corte` y
+  `comparativo`; `hallazgos eeff` resume la última corrida y lista los paquetes preparados. 169 pruebas.
 
 ## Estado anterior (18-dic-2026)
 

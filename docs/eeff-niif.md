@@ -64,6 +64,13 @@ con LibreOffice: 437 fórmulas recalculadas, 0 diferencias contra los valores gu
   las fichas de IVA, así Hacienda no le prepara declaraciones). El paquete, los controles y el libro son los mismos que
   desde Odoo; la prueba lo verifica con la misma contabilidad de juguete entregada como balance de QuickBooks.
 
+## Desde el Director
+
+Por chat: «prepará los estados NIIF de la compañía 7 al 2026-09» → `correr_agente` con `agente: eeff`, `empresa`
+(obligatoria: una compañía a la vez), `corte` y `comparativo` opcionales (AAAA-MM). El Director solo lee y propone: el
+paquete queda en la pestaña Estados NIIF, donde una persona lo revisa, completa la ficha y descarga el libro. «Cómo
+quedaron los estados NIIF» → `hallazgos` con `agente: eeff` (totales, alertas, paquetes preparados con sus controles).
+
 ## Pendiente para versiones siguientes
 
 - Imagen (logo) en la portada: el escritor xlsx aún no incrusta imágenes.
