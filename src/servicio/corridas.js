@@ -25,13 +25,14 @@ import * as datos from "../agents/datos.js";
 import * as controles from "../agents/controles.js";
 import * as extractos from "../agents/extractos.js";
 import * as hacienda from "../agents/hacienda.js";
+import * as eeff from "../agents/eeff.js";
 import { aprobarAutonomos } from "./autonomia.js";
 const CON_AUTONOMIA = ["cierre", "cambiario", "diferidos", "depreciacion", "extractos", "cuentas"];
 import { reporteHTML, resumenTexto, ETIQUETA } from "../reporte.js";
 import { enviar, enviarCorreo } from "../mailer.js";
 import { escribirOficina } from "../oficina.js";
 
-export const AGENTES = { recepcion, conciliacion, cuentas, comunicacion, diagnostico, recurrentes, bancos, documentos, cierre, estados, cambiario, diferidos, depreciacion, cartera, datos, extractos, hacienda, controles };
+export const AGENTES = { recepcion, conciliacion, cuentas, comunicacion, diagnostico, recurrentes, bancos, documentos, cierre, estados, cambiario, diferidos, depreciacion, cartera, datos, extractos, hacienda, controles, eeff };
 
 export class Corridas {
   constructor({ db, cfg, raiz, raizProyecto = raiz, marca = null, prefijo = "", log = () => {} }) {
@@ -69,6 +70,7 @@ export class Corridas {
       r = await agente.ejecutar({ odoo, cfg: this.cfg, log, raiz: this.raiz, args, db: this.db });
       r.bitacora = bitacora;
       r.corridaId = corridaId;
+      r.quienPide = quienPide;
       if (Array.isArray(r.asientosSugeridos) && r.asientosSugeridos.length) await apartarBloqueados({ odoo, db: this.db, r, log });
       const resumen = this.#persistir(quien, corridaId, r, args);
       // Fase 4: lo nuevo de un tipo × compañía con autonomía se aprueba solo (si pasa las validaciones).
@@ -144,6 +146,12 @@ export class Corridas {
       const lineas = this.db.actualizarLineasExtracto(r.cambios);
       delete r.cambios;
       return { asientos, lineas };
+    }
+    // EEFF NIIF: el paquete (base maestra, estados, notas, controles) va a su tabla; en la corrida queda el resumen.
+    if (quien === "eeff" && r.paquete) {
+      const id = this.db.guardarEeff({ corridaId, paquete: r.paquete, quien: r.quienPide || "servicio" });
+      delete r.paquete; delete r.quienPide;
+      return { eeff: id };
     }
     // Hacienda: los paquetes van a la tabla de declaraciones; en la corrida queda solo el resumen.
     if (quien === "hacienda" && Array.isArray(r.paquetes)) {

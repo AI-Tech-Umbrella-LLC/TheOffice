@@ -13,7 +13,12 @@
   una presentada → «Rectificar…» con motivo; la Oficina recalcula ese periodo para esa compañía (`--mes`, `--empresa`) sin
   mover el periodo de trabajo; la rectificativa queda ligada a la original (acuse, cifras de las dos versiones); dos personas
   distintas con sesión la autorizan; solo entonces el plugin (0.8.0) toca «Rectificar» en el portal y la digita; presentar
-  sigue siendo el clic de la persona. 160 pruebas.
+  sigue siendo el clic de la persona. 160 pruebas. *En `main` (PR #23).*
+- **Estados financieros NIIF** (encargo de Victor, 22-dic; rama `feat/eeff-niif`): la metodología del «Prompt para estados
+  financieros NIIF» dentro de la Oficina: base maestra única desde Odoo, ESF/ERI/ECP/EFE comparativos, notas por rubro con la
+  norma, diez controles en ₡0, redondeo controlado, checklist, ficha EEFF por cliente y libro Excel con fórmulas a la base
+  maestra (verificado con LibreOffice). Pestaña «Estados NIIF»; agente `eeff --empresa --corte --comparativo`. 166 pruebas.
+  Queda para después: antigüedad de CxC y ECL, porción corriente de préstamos, portada Grupo SIMA (ver `docs/eeff-niif.md`).
 
 ## Estado anterior (18-dic-2026)
 

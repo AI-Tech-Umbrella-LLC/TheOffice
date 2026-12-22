@@ -197,6 +197,7 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
     <button data-v="extractos">Extractos</button>
     <button data-v="diferidos">Diferidos</button>
     <button data-v="activos">Activos fijos</button>
+    <button data-v="eeff">Estados NIIF</button>
     <div class="grupo">Sistema</div>
     <button data-v="corridas">Corridas</button>
     <button data-v="autonomia">Autonomía</button>
@@ -1343,6 +1344,68 @@ var CORTO = { buzon:"Buzón", periodos:"Periodos", recurrentes:"Recurr.", docume
 var EST_ITEM_CM = { ok:["✓","ok","al día"], pendiente:["!","alto","pendiente"], "sin-datos":["?","critico","sin corrida del mes"], na:["–","neutro","no aplica"], revisado:["✓","neutro","dado por bueno"] };
 var EST_CM = { abierto:["con pendientes","alto"], listo:["listo para cerrar","ok"], cerrado:["cerrado","neutro"] };
 var AGENTES_MES = ["diagnostico","recurrentes","documentos","bancos","extractos","hacienda","cierre","estados","cambiario","diferidos","depreciacion","controles"];
+/* ---------- Estados financieros NIIF (metodología de la firma): ficha EEFF, preparar por compañía y corte, controles, libro Excel ---------- */
+V.eeff = function(){
+  return '<section><h2>Estados financieros NIIF</h2><div class="aviso">Por compañía y corte: la Oficina lee de Odoo los saldos y movimientos por cuenta, arma la <b>base maestra</b> (una sola fuente de cifras), los cuatro estados comparativos (ESF, ERI, ECP y EFE indirecto), las notas y los <b>diez controles de integridad</b> (diferencia permitida ₡0). El libro Excel se descarga con todas las cifras enlazadas por fórmula a la base maestra. Los intermedios comparan contra el cierre anual anterior; los anuales contra el año anterior. Lo que Odoo no sabe (nombre legal, cédula, actividad, revelaciones de la administración, rubro de cuentas especiales) va en la <b>ficha EEFF</b>.</div>'+
+    '<form class="fila" id="epForm"><select id="epCia" required><option value="">compañía…</option>'+opcionesCia()+'</select><input class="f" type="month" id="epCorte" title="corte (AAAA-MM)" required><input class="f" type="month" id="epComp" title="comparativo (vacío = cierre anual anterior)"><button class="b" type="submit" id="epPreparar">Preparar estados NIIF</button><span class="sub">Lee Odoo (solo lectura); tarda unos segundos por compañía.</span></form>'+
+    '<div id="eeTabla">Cargando…</div><div id="eeDetalle" hidden></div>'+
+    '<h2 style="margin-top:18px">Ficha EEFF por cliente</h2><div class="sub" style="margin-bottom:6px">Se funde con lo guardado: lo que se deja vacío no borra. En «rubros», una regla por línea: <span class="mono">código=rubro</span> (p. ej. <span class="mono">1.01.04=otrasCxc</span>, <span class="mono">2.01.05*=provisiones</span>); los rubros válidos están en la lista de abajo.</div>'+
+    '<form class="fila" id="efForm"><select id="efCia" required><option value="">compañía…</option>'+opcionesCia()+'</select>'+
+    '<input class="f" id="efNombre" placeholder="nombre legal" style="flex:1;min-width:200px"><input class="f" id="efCedula" placeholder="cédula jurídica" style="width:150px"><input class="f" id="efActividad" placeholder="actividad económica" style="flex:1;min-width:180px"><input class="f" id="efDomicilio" placeholder="domicilio" style="flex:1;min-width:160px">'+
+    '<input class="f" id="efCapital" placeholder="capital social: acciones y valor nominal" style="flex:1;min-width:220px"><input class="f" id="efAutoriza" placeholder="fecha de autorización (p. ej. 15 de octubre de 2026)" style="width:260px">'+
+    '<textarea class="f" id="efConting" placeholder="provisiones y contingencias (NIC 37)" style="flex:1;min-width:260px;height:48px"></textarea><textarea class="f" id="efPosterior" placeholder="hechos posteriores (NIC 10)" style="flex:1;min-width:260px;height:48px"></textarea><textarea class="f" id="efFiscal" placeholder="conciliación fiscal (NIC 12): utilidad contable → renta imponible, impuesto corriente y diferido" style="flex:1;min-width:260px;height:48px"></textarea>'+
+    '<textarea class="f" id="efRubros" placeholder="rubros: código=rubro, una por línea" style="flex:1;min-width:260px;height:48px"></textarea>'+
+    '<button class="b" type="submit">Guardar ficha EEFF</button></form><div id="efTabla">Cargando…</div><details style="margin-top:8px"><summary class="sub" style="cursor:pointer">Rubros válidos para la ficha</summary><div id="efRubrosLista" class="sub"></div></details></section>';
+};
+function cargarEeff(){
+  api("/api/eeff").then(function(j){ S.eeff=j; pintarEeff(j); var l=$("#efRubrosLista"); if(l) l.innerHTML=(j.rubros||[]).map(function(r){ return '<span class="mono">'+esc(r.id)+'</span> '+esc(r.nombre)+' <i>('+esc(r.estado.toUpperCase())+')</i>'; }).join("<br>"); }).catch(function(e){ var el=$("#eeTabla"); if(el) el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; });
+  api("/api/eeff/fichas").then(function(j){ S.fichasEeff=j.fichas; pintarFichasEeff(j.fichas); }).catch(function(e){ var el=$("#efTabla"); if(el) el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; });
+}
+function pintarEeff(j){
+  var el=$("#eeTabla"); if(!el) return;
+  if(!j.eeff.length){ el.innerHTML='<div class="sub" style="margin-top:8px">Todavía no hay estados preparados: elija la compañía y el corte arriba.</div>'; return; }
+  el.innerHTML=tabla(["Compañía","Corte","Comparativo",{t:"Activo",n:1},{t:"Utilidad neta",n:1},"Controles","Emisión","Estado",""], j.eeff.map(function(x){
+    var err=x.checklist.filter(function(c){ return c.estado==="ERROR"; }).length, pen=x.checklist.filter(function(c){ return c.estado==="PENDIENTE"; }).length;
+    return [esc(x.compania), esc(x.corte), esc(x.comparativo), mon(x.resumen&&x.resumen.activo), mon(x.resumen&&x.resumen.utilidadNeta),
+      err?'<span class="est critico">'+err+' en ERROR</span>':'<span class="est ok">10 en ₡0</span>'+(x.criticas?' <span class="est critico">'+x.criticas+' datos</span>':''),
+      x.completo?'<span class="est ok">definitivo</span>':x.definitivo?'<span class="est alto">borrador: '+pen+' por completar</span>':'<span class="est critico">no emitir</span>',
+      '<span class="est '+(x.estado==="revisado"?"ok":"neutro")+'">'+esc(x.estado)+'</span>'+(x.revisadoPor?'<div class="sub">'+esc(x.revisadoPor)+'</div>':''),
+      '<a href="#" data-ver-eeff="'+x.id+'">ver</a>']; }));
+}
+function pintarFichasEeff(lista){
+  var el=$("#efTabla"); if(!el) return;
+  if(!lista.length){ el.innerHTML='<div class="sub">Sin fichas EEFF todavía.</div>'; return; }
+  el.innerHTML=tabla(["Compañía","Nombre legal","Cédula","Actividad","Revelaciones","Rubros",""], lista.map(function(f){ var d=f.datos||{}; var rev=["contingencias","hechos_posteriores","conciliacion_fiscal","fecha_autorizacion","capital_detalle"].filter(function(k){ return d[k]; }).length;
+    return [esc(f.compania), esc(d.nombre_legal||"—"), esc(d.cedula||"—"), esc(d.actividad||"—"), rev+' de 5', d.rubros?Object.keys(d.rubros).length+' reglas':'—', '<a href="#" data-editar-ficha-eeff="'+f.compania_id+'">editar</a>']; }));
+}
+function verEeff(id){
+  api("/api/eeff/"+id).then(function(d){ S.eeffActual=d; var sec=$("#eeDetalle"); sec.hidden=false; var p=d.paquete, e=p.estados, ck=p.controles;
+    var fila2=function(nombre,a,b,neg){ return [neg?'<b>'+esc(nombre)+'</b>':esc(nombre), neg?'<b>'+mon(a)+'</b>':mon(a), neg?'<b>'+mon(b)+'</b>':mon(b)]; };
+    var esf=[]; e.esf.secciones.forEach(function(s){ esf.push(['<i>'+esc(s.nombre)+'</i>','','']); s.lineas.forEach(function(l){ esf.push(fila2(l.nombre+(l.nota?' (nota '+l.nota+')':''), l.actual, l.anterior)); }); esf.push(fila2("Total "+s.nombre.toLowerCase(), s.actual, s.anterior, true)); });
+    esf.push(fila2("TOTAL ACTIVOS", e.esf.actual.activo, e.esf.anterior.activo, true)); esf.push(fila2("TOTAL PASIVOS Y PATRIMONIO", e.esf.actual.pasivoYPatrimonio, e.esf.anterior.pasivoYPatrimonio, true));
+    var eri=[]; e.eri.secciones.forEach(function(s){ s.lineas.forEach(function(l){ eri.push(fila2(l.nombre, l.actual, l.anterior)); }); }); eri.push(fila2("Utilidad neta", e.eri.actual.utilidadNeta, e.eri.anterior.utilidadNeta, true));
+    var efeA=e.efe.periodos[1], efeB=e.efe.periodos[0];
+    var efe=[fila2("Utilidad neta", efeA.utilidadNeta, efeB.utilidadNeta), fila2("Depreciación", efeA.depreciacion, efeB.depreciacion), fila2("Flujo de operación", efeA.operacion, efeB.operacion, true), fila2("Flujo de inversión", efeA.totalInversion, efeB.totalInversion, true), fila2("Flujo de financiamiento", efeA.totalFinanciamiento, efeB.totalFinanciamiento, true), fila2("Efectivo al inicio", efeA.efectivoInicial, efeB.efectivoInicial), fila2("Efectivo al final", efeA.efectivoFinal, efeB.efectivoFinal, true)];
+    var obs=(p.base.observaciones||[]);
+    sec.innerHTML='<h2>'+esc(d.compania)+' — estados NIIF al '+esc(d.corte)+' (comparativo '+esc(d.comparativo)+')</h2>'+
+      '<div class="fila"><span class="est '+(ck.completo?"ok":ck.definitivo?"alto":"critico")+'">'+(ck.completo?"DEFINITIVO":ck.definitivo?"BORRADOR: faltan revelaciones":"NO EMITIR: controles en ERROR")+'</span><span class="est '+(d.estado==="revisado"?"ok":"neutro")+'">'+esc(d.estado)+'</span><span class="sub">'+esc(String(d.creadoEn).slice(0,16).replace("T"," "))+' · '+esc(d.quien||"")+'</span><span style="flex:1"></span>'+
+      '<button class="b" id="eeLibro">Descargar el libro Excel</button> '+(d.estado==="preparado"?'<button class="b gh" id="eeRevisar">Marcar revisado</button> <button class="b rj" id="eeBorrar">Borrar</button>':'')+'</div>'+
+      '<div class="tiles">'+tile("Activo", mon(p.resumen.activo), "al corte")+tile("Patrimonio", mon(p.resumen.patrimonio), "")+tile("Utilidad neta", mon(p.resumen.utilidadNeta), "del período")+tile("Efectivo", mon(p.resumen.efectivo), "al cierre")+tile("Razón corriente", p.resumen.razonCorriente==null?"—":p.resumen.razonCorriente, "")+tile("Cuentas", p.base.filas.length, "en la base maestra")+'</div>'+
+      '<h3>Lista de verificación</h3>'+tabla(["Control","Estado"], ck.checklist.map(function(c){ return [esc(c.control), '<span class="est '+(c.estado==="OK"?"ok":c.estado==="PENDIENTE"?"alto":"critico")+'">'+esc(c.estado)+'</span>']; }))+
+      (ck.pendientes.length?'<div class="aviso">Por completar en la ficha EEFF: '+ck.pendientes.map(esc).join("; ")+'.</div>':'')+
+      '<details'+(ck.controles.some(function(c){ return c.estado!=="OK"; })?' open':'')+'><summary class="sub" style="cursor:pointer">Los diez controles, prueba por prueba</summary>'+tabla(["Control","Prueba",{t:"Diferencia",n:1},"Estado"], ck.controles.flatMap(function(c){ return c.pruebas.map(function(pr){ return [esc(c.numero+". "+c.nombre), esc(pr.prueba), mon(pr.diferencia), '<span class="est '+(pr.diferencia===0?"ok":"critico")+'">'+(pr.diferencia===0?"OK":"ERROR")+'</span>']; }); }))+'</details>'+
+      (obs.length?'<h3>Validación de los datos fuente</h3>'+obs.map(function(o){ return alerta({nivel:o.nivel==="critico"?"critico":o.nivel==="alto"?"alto":"info", texto:o.texto}); }).join(""):'')+
+      '<details><summary class="sub" style="cursor:pointer">Estado de situación financiera</summary>'+tabla(["", {t:d.corte,n:1}, {t:d.comparativo,n:1}], esf)+'</details>'+
+      '<details><summary class="sub" style="cursor:pointer">Estado del resultado integral</summary>'+tabla(["", {t:p.periodos.actual.etiqueta,n:1}, {t:p.periodos.anterior.etiqueta,n:1}], eri)+'</details>'+
+      '<details><summary class="sub" style="cursor:pointer">Flujo de efectivo (resumen)</summary>'+tabla(["", {t:p.periodos.actual.etiqueta,n:1}, {t:p.periodos.anterior.etiqueta,n:1}], efe)+'</details>'+
+      '<details><summary class="sub" style="cursor:pointer">Base maestra ('+p.base.filas.length+' cuentas): cómo quedó clasificada cada cuenta</summary>'+tabla(["Código","Cuenta","Tipo Odoo","Rubro",{t:d.corte,n:1},{t:d.comparativo,n:1},"Por"], p.base.filas.map(function(f){ return ['<span class="mono">'+esc(f.codigo)+'</span>', esc(f.nombre), '<span class="sub">'+esc(f.tipo)+'</span>', esc(f.rubroNombre)+(f.dudosa?' <span class="est alto">confirmar</span>':''), mon(f.montoActual), mon(f.montoAnterior), '<span class="sub">'+(f.porFicha?"ficha":f.virtual?"derivada":"tipo")+'</span>']; }))+'</details>';
+    sec.scrollIntoView({behavior:"smooth"});
+  }).catch(function(e){ msg(e.message,true); });
+}
+function descargarLibroEeff(id){
+  var op={ headers:{ "X-Quien": $("#quien").value||"anónimo" }, credentials:"same-origin" }; if($("#token").value) op.headers["Authorization"]="Bearer "+$("#token").value;
+  fetch(PREFIJO+"/api/eeff/"+id+"/libro", op).then(function(r){ if(!r.ok) return r.json().then(function(j){ throw new Error(j.error||("HTTP "+r.status)); }); var nombre=(r.headers.get("Content-Disposition")||"").match(/filename="([^"]+)"/); return r.blob().then(function(b){ var a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download=nombre?nombre[1]:"EEFF.xlsx"; document.body.appendChild(a); a.click(); a.remove(); }); }).catch(function(e){ msg(e.message,true); });
+}
 V.cierremes = function(){
   return '<section><h2>Cierre de mes por cliente</h2><div class="aviso">Junta lo que encontraron los agentes en su última corrida y lo que espera en Aprobaciones. Cada ítem pendiente se resuelve en su pestaña o se <b>da por bueno</b> con una nota (queda en la auditoría). Sin pendientes, el mes del cliente se <b>cierra</b> y queda una foto de la lista. «?» quiere decir que el agente no ha corrido para ese mes.</div>'+
     '<div class="fila"><input class="f" type="month" id="cmMes" value="'+esc(S.cmMes||"")+'"><button class="b gh" id="cmVer">Ver</button>'+
@@ -1473,6 +1536,7 @@ function pintar(){
   if (S.vista==="autonomia") cargarAutonomia();
   if (S.vista==="hacienda") cargarHacienda();
   if (S.vista==="cierremes") cargarCierreMes();
+  if (S.vista==="eeff") cargarEeff();
   if (S.vista==="corridas") api("/api/corridas").then(pintarCorridas);
   if (S.vista==="auditoria") api("/api/auditoria").then(pintarAuditoria);
   if (S.vista==="usuarios") api("/api/usuarios").then(pintarUsuarios);
@@ -1521,6 +1585,17 @@ $("#main").addEventListener("submit", function(ev){
       saldo_favor:$("#fiSaldo").value.trim()||0, saldo_confirmado_en:$("#fiSaldoMes").value||null, particularidades:($("#fiNotas").value.trim()?{ notas:$("#fiNotas").value.trim() }:{}) };
     if($("#fiExcl").value) datos.excluida=$("#fiExcl").value;
     api("/api/hacienda/fichas/"+cia, datos).then(function(j){ msg("Ficha guardada."+(j.recalculadas?" "+j.recalculadas+" declaración(es) recalculada(s).":"")); cargarFichas(); if(j.recalculadas) cargarHacienda(); }).catch(function(e){ msg(e.message,true); });
+    return; }
+  if (ev.target.id==="epForm"){ ev.preventDefault(); var cia=$("#epCia").value, corte=$("#epCorte").value; if(!cia||!corte) return msg("Elija la compañía y el corte.",true);
+    var b=$("#epPreparar"); b.disabled=true; msg("Leyendo Odoo y armando los estados NIIF…");
+    api("/api/eeff/preparar",{compania:Number(cia), corte:corte, comparativo:$("#epComp").value||null}).then(function(j){ b.disabled=false; msg((j.alertas&&j.alertas[0]?j.alertas[0].texto:"Estados preparados.")); cargarEeff(); if(j.id) verEeff(j.id); }).catch(function(e){ b.disabled=false; msg(e.message,true); });
+    return; }
+  if (ev.target.id==="efForm"){ ev.preventDefault(); var cia2=$("#efCia").value; if(!cia2) return msg("Elija la compañía.",true);
+    var v=function(id){ var i=$("#"+id); return i&&i.value.trim()?i.value.trim():null; };
+    var datos={ nombre_legal:v("efNombre"), cedula:v("efCedula"), actividad:v("efActividad"), domicilio:v("efDomicilio"), capital_detalle:v("efCapital"), fecha_autorizacion:v("efAutoriza"), contingencias:v("efConting"), hechos_posteriores:v("efPosterior"), conciliacion_fiscal:v("efFiscal") };
+    Object.keys(datos).forEach(function(k){ if(datos[k]===null) delete datos[k]; });
+    if(v("efRubros")) datos.rubros=v("efRubros");
+    api("/api/eeff/fichas/"+cia2, datos).then(function(){ msg("Ficha EEFF guardada."); cargarEeff(); }).catch(function(e){ msg(e.message,true); });
     return; }
   if (ev.target.id==="afForm"){ ev.preventDefault();
     var a={ compania:Number($("#afCia").value), descripcion:$("#afDesc").value.trim(), categoria:$("#afCat").value.trim()||null, cuentaAcumulada:$("#afAcu").value.trim(), cuentaGasto:$("#afGas").value.trim(),
@@ -1637,6 +1712,14 @@ $("#main").addEventListener("click", function(ev){
     sel.value=String(d.editarFicha); $("#fiOvi").value=f.nombre_ovi||""; $("#fiFactor").value=f.factor!=null?f.factor:""; $("#fiTipo").value=f.factor_tipo||""; $("#fiAnio").value=f.factor_anio||""; $("#fiEx").value=(f.ventas_sin_iva||{}).ex||""; $("#fi0sd").value=(f.ventas_sin_iva||{})["0sd"]||"";
     $("#fiSaldo").value=f.saldo_favor!=null?f.saldo_favor:""; $("#fiSaldoMes").value=f.saldo_confirmado_en||""; $("#fiNotas").value=(f.particularidades||{}).notas||""; $("#fiForm").scrollIntoView({behavior:"smooth"}); }
   else if (t.id==="hzActualizar"){ accionDecl("/actualizar",{},"Cifras actualizadas: vuelve a preparada."); }
+  else if (d.verEeff){ ev.preventDefault(); verEeff(d.verEeff); }
+  else if (t.id==="eeLibro"){ descargarLibroEeff(S.eeffActual.id); }
+  else if (t.id==="eeRevisar"){ var nr=prompt("Marcar como revisado (nota opcional):",""); if(nr===null) return; api("/api/eeff/"+S.eeffActual.id+"/revisar",{nota:nr}).then(function(){ msg("Revisado."); cargarEeff(); verEeff(S.eeffActual.id); }).catch(function(e){ msg(e.message,true); }); }
+  else if (t.id==="eeBorrar"){ if(!confirm("¿Borrar este paquete? (se puede volver a preparar)")) return; api("/api/eeff/"+S.eeffActual.id+"/borrar",{}).then(function(){ $("#eeDetalle").hidden=true; cargarEeff(); }).catch(function(e){ msg(e.message,true); }); }
+  else if (d.editarFichaEeff){ ev.preventDefault(); var fe=(S.fichasEeff||[]).find(function(y){ return String(y.compania_id)===String(d.editarFichaEeff); }); var dd=(fe&&fe.datos)||{};
+    var sel2=$("#efCia"); if(![].some.call(sel2.options,function(o){ return o.value===String(d.editarFichaEeff); })) sel2.insertAdjacentHTML("beforeend",'<option value="'+esc(d.editarFichaEeff)+'">'+esc(fe?fe.compania:d.editarFichaEeff)+'</option>');
+    sel2.value=String(d.editarFichaEeff); $("#efNombre").value=dd.nombre_legal||""; $("#efCedula").value=dd.cedula||""; $("#efActividad").value=dd.actividad||""; $("#efDomicilio").value=dd.domicilio||""; $("#efCapital").value=dd.capital_detalle||""; $("#efAutoriza").value=dd.fecha_autorizacion||""; $("#efConting").value=dd.contingencias||""; $("#efPosterior").value=dd.hechos_posteriores||""; $("#efFiscal").value=dd.conciliacion_fiscal||"";
+    $("#efRubros").value=dd.rubros?Object.keys(dd.rubros).map(function(k){ return k+"="+dd.rubros[k]; }).join("\n"):""; $("#efForm").scrollIntoView({behavior:"smooth"}); }
   else if (t.id==="hzRectificar"){ var mr=prompt("¿Por qué se rectifica esta declaración presentada? (queda en la auditoría; la Oficina recalcula ese periodo desde Odoo y la rectificativa necesitará la autorización de dos personas)",""); if(!mr) return; t.disabled=true; msg("Recalculando el periodo desde Odoo…");
     api("/api/hacienda/"+S.decl.id+"/rectificar",{motivo:mr}).then(function(j){ msg(j.sinCambios?"Rectificativa creada, pero las cifras de Odoo son las mismas que se presentaron: ajuste o rechace.":"Rectificativa creada (#"+j.id+"). Falta la autorización de dos personas."); cargarHacienda(); verDeclaracion(j.id); }).catch(function(e){ t.disabled=false; msg(e.message,true); }); }
   else if (t.id==="hzAutorizar"){ var na2=prompt("Autorizar esta rectificativa con su nombre. Nota (opcional):",""); if(na2===null) return; accionDecl("/autorizar",{nota:na2}); }

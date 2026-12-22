@@ -295,6 +295,47 @@
       "escribe": false
     },
     {
+      "id": "eeff",
+      "nombre": "EEFF NIIF",
+      "rol": "EEFF NIIF",
+      "modo": "lectura",
+      "hace": "Prepara, por compañía y corte, los estados financieros bajo NIIF completas con control de integridad: base maestra única desde los saldos de Odoo, estado de situación financiera, resultado integral, cambios en el patrimonio y flujos de efectivo (indirecto), notas con la norma citada y los diez controles con diferencia permitida ₡0; entrega el libro Excel con fórmulas enlazadas a la base maestra.",
+      "noHace": "No ajusta la contabilidad ni inventa revelaciones: lo que Odoo no sabe (nombre legal, contingencias, hechos posteriores, conciliación fiscal) lo pone la administración en la ficha EEFF. No emite versión definitiva con un control en ERROR.",
+      "responde": [
+        "prepará los estados financieros NIIF de una compañía",
+        "cómo quedaron los controles de los estados NIIF",
+        "qué revelaciones faltan para emitir los estados",
+        "cuál es el flujo de efectivo del período"
+      ],
+      "palabras": {
+        "niif": 8,
+        "ifrs": 6,
+        "estados financieros niif": 10,
+        "base maestra": 6,
+        "flujo de efectivo": 5,
+        "cambios en el patrimonio": 6,
+        "notas a los estados": 6,
+        "controles de integridad": 6,
+        "situación financiera": 5,
+        "resultado integral": 6
+      },
+      "parametros": [
+        {
+          "nombre": "--empresa",
+          "descripcion": "id de la compañía en Odoo (obligatorio)"
+        },
+        {
+          "nombre": "--corte",
+          "descripcion": "AAAA-MM (por omisión, el último mes cerrado)"
+        },
+        {
+          "nombre": "--comparativo",
+          "descripcion": "AAAA-MM (por omisión, el cierre anual anterior)"
+        }
+      ],
+      "escribe": false
+    },
+    {
       "id": "cambiario",
       "nombre": "CAMBIARIO",
       "rol": "CAMBIARIO",

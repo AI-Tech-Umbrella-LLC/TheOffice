@@ -544,6 +544,53 @@ export class BaseDeDatos {
       UNIQUE (compania_id, numero_norm)
     )`);
   }
+  // Estados financieros NIIF (metodología de la firma): la ficha EEFF de cada cliente (lo que no sale de Odoo:
+  // nombre legal, cédula, actividad, domicilio, revelaciones de la administración, rubro de cuentas especiales) y
+  // cada paquete preparado (base maestra, estados, notas y controles) por compañía y corte.
+  #tablaEeff() {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS fichas_eeff (
+      compania_id INTEGER PRIMARY KEY, compania TEXT NOT NULL, datos TEXT NOT NULL, actualizado_por TEXT, actualizado_en TEXT NOT NULL
+    )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS eeff (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, compania_id INTEGER NOT NULL, compania TEXT, corte TEXT NOT NULL, comparativo TEXT NOT NULL,
+      estado TEXT NOT NULL DEFAULT 'preparado',   -- preparado | revisado
+      corrida_id INTEGER, paquete TEXT NOT NULL, quien TEXT, revisado_por TEXT, revisado_en TEXT, nota TEXT, creado_en TEXT NOT NULL
+    )`);
+  }
+  fichaEeff(companiaId) { this.#tablaEeff(); const f = this.uno("SELECT * FROM fichas_eeff WHERE compania_id=?", companiaId); return f ? { ...f, datos: JSON.parse(f.datos || "{}") } : null; }
+  fichasEeff() { this.#tablaEeff(); return this.todos("SELECT * FROM fichas_eeff ORDER BY compania").map(f => ({ ...f, datos: JSON.parse(f.datos || "{}") })); }
+  guardarFichaEeff(companiaId, d, quien) {
+    this.#tablaEeff();
+    const prev = this.fichaEeff(companiaId);
+    const { compania, ...resto } = d;
+    const datos = { ...(prev?.datos || {}), ...resto };
+    for (const k of Object.keys(datos)) if (datos[k] === null) delete datos[k];
+    this.correr("INSERT INTO fichas_eeff (compania_id, compania, datos, actualizado_por, actualizado_en) VALUES (?,?,?,?,?) ON CONFLICT(compania_id) DO UPDATE SET compania=excluded.compania, datos=excluded.datos, actualizado_por=excluded.actualizado_por, actualizado_en=excluded.actualizado_en",
+      companiaId, compania || prev?.compania || String(companiaId), JSON.stringify(datos), quien, this.#ahora());
+    this.auditar(quien, "ficha", "ficha_eeff", companiaId, { campos: Object.keys(resto) });
+    return this.fichaEeff(companiaId);
+  }
+  guardarEeff({ corridaId = null, paquete, quien }) {
+    this.#tablaEeff();
+    const r = this.correr("INSERT INTO eeff (compania_id, compania, corte, comparativo, corrida_id, paquete, quien, creado_en) VALUES (?,?,?,?,?,?,?,?)",
+      paquete.companiaId, paquete.compania, paquete.periodos.corte, paquete.periodos.comparativo, corridaId, JSON.stringify(paquete), quien, this.#ahora());
+    const id = Number(r.lastInsertRowid);
+    this.auditar(quien, "preparar", "eeff", id, { compania: paquete.compania, corte: paquete.periodos.corte, definitivo: paquete.controles?.definitivo });
+    return id;
+  }
+  eeffs({ companiaId = null, limite = 200 } = {}) {
+    this.#tablaEeff();
+    const filas = companiaId ? this.todos("SELECT * FROM eeff WHERE compania_id=? ORDER BY id DESC LIMIT ?", companiaId, limite) : this.todos("SELECT * FROM eeff ORDER BY id DESC LIMIT ?", limite);
+    return filas.map(f => ({ ...f, paquete: JSON.parse(f.paquete) }));
+  }
+  eeff(id) { this.#tablaEeff(); const f = this.uno("SELECT * FROM eeff WHERE id=?", id); return f ? { ...f, paquete: JSON.parse(f.paquete) } : null; }
+  revisarEeff(id, quien, nota = null) {
+    this.#tablaEeff();
+    const r = this.correr("UPDATE eeff SET estado='revisado', revisado_por=?, revisado_en=?, nota=? WHERE id=? AND estado='preparado'", quien, this.#ahora(), nota, id);
+    if (r.changes) this.auditar(quien, "revisar", "eeff", id, nota ? { nota } : null);
+    return r.changes > 0;
+  }
+  borrarEeff(id, quien) { this.#tablaEeff(); const r = this.correr("DELETE FROM eeff WHERE id=? AND estado='preparado'", id); if (r.changes) this.auditar(quien, "borrar", "eeff", id, null); return r.changes > 0; }
   static normDua(n) { return String(n || "").toUpperCase().replace(/[^0-9A-Z]/g, ""); }
   duas({ companiaId = null, estado = null } = {}) {
     this.#tablaDuas();
