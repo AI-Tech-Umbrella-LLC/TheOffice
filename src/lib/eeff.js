@@ -19,6 +19,7 @@ import { sumarMeses } from "./meses.js";
 export const RUBROS = [
   { id: "efectivo", nombre: "Efectivo y equivalentes de efectivo", estado: "esf", seccion: "activoCorriente", efe: "efe", norma: "NIC 7" },
   { id: "cxcComerciales", nombre: "Cuentas por cobrar comerciales", estado: "esf", seccion: "activoCorriente", efe: "ct", norma: "NIIF 9, NIIF 7" },
+  { id: "estimacionIncobrables", nombre: "Estimación por pérdidas crediticias esperadas", estado: "esf", seccion: "activoCorriente", efe: "ct", norma: "NIIF 9", dentroDe: "cxcComerciales" },
   { id: "cxcRelacionadas", nombre: "Cuentas por cobrar a partes relacionadas", estado: "esf", seccion: "activoCorriente", efe: "ct", norma: "NIC 24, NIIF 9" },
   { id: "otrasCxc", nombre: "Otras cuentas por cobrar", estado: "esf", seccion: "activoCorriente", efe: "ct", norma: "NIIF 9" },
   { id: "inventarios", nombre: "Inventarios", estado: "esf", seccion: "activoCorriente", efe: "ct", norma: "NIC 2" },
@@ -34,6 +35,7 @@ export const RUBROS = [
   { id: "cxpComerciales", nombre: "Cuentas por pagar comerciales", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIIF 9" },
   { id: "cxpRelacionadas", nombre: "Cuentas por pagar a partes relacionadas", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 24" },
   { id: "obligacionesCorrientes", nombre: "Obligaciones financieras corrientes", estado: "esf", seccion: "pasivoCorriente", efe: "fin", norma: "NIIF 9, NIIF 7" },
+  { id: "porcionCorrienteLP", nombre: "Porción corriente de obligaciones a largo plazo", estado: "esf", seccion: "pasivoCorriente", efe: "fin", norma: "NIC 1, NIIF 7", derivado: true },
   { id: "arrendamientosCorrientes", nombre: "Pasivos por arrendamiento corrientes", estado: "esf", seccion: "pasivoCorriente", efe: "fin", norma: "NIIF 16" },
   { id: "impuestosPorPagar", nombre: "Pasivos por impuestos corrientes", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 12" },
   { id: "beneficiosEmpleados", nombre: "Beneficios a empleados por pagar", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 19" },
@@ -94,8 +96,9 @@ export function clasificarCuenta({ codigo = "", nombre = "", tipo = "" }, ficha 
   const h = re => re.test(n);
   switch (tipo) {
     case "asset_cash": return { rubro: h(/inversi|certificad|cdp\b/) ? "inversiones" : "efectivo", porFicha: false, dudosa: false };
-    case "asset_receivable": return { rubro: h(/relacionad|socio|accionist|afiliad|grupo/) ? "cxcRelacionadas" : h(/emplead|funcionari|prestamo|anticipo|otras|otros|deudor|diverso/) ? "otrasCxc" : "cxcComerciales", porFicha: false, dudosa: false };
+    case "asset_receivable": return { rubro: h(/incobrabl|estimaci|deterioro|dudoso|perdida crediticia|provision/) ? "estimacionIncobrables" : h(/relacionad|socio|accionist|afiliad|grupo/) ? "cxcRelacionadas" : h(/emplead|funcionari|prestamo|anticipo|otras|otros|deudor|diverso/) ? "otrasCxc" : "cxcComerciales", porFicha: false, dudosa: false };
     case "asset_current": {
+      if (h(/incobrabl|estimaci.*cobr|deterioro.*cobr|dudoso|perdida crediticia/)) return { rubro: "estimacionIncobrables", porFicha: false, dudosa: false };
       if (h(/inventario|mercader|existenci|materia prima|producto/)) return { rubro: "inventarios", porFicha: false, dudosa: false };
       if (h(/iva|impuesto|renta|tribut|retenci|credito fiscal|pago.*a cuenta|parcial/)) return { rubro: "impuestosPorCobrar", porFicha: false, dudosa: false };
       if (h(/anticip|adelant|pagad.*anticipad|prepag/)) return { rubro: "pagadosPorAnticipado", porFicha: false, dudosa: false };
@@ -249,6 +252,7 @@ export function baseMaestra({ cuentas, saldos, movimientos, ficha = null }) {
   for (const f of filas) {
     if (!f.rubro) { if (Math.abs(f.saldoCorte) > 0.5) observaciones.push({ nivel: "alto", control: "clasificacion", texto: `${f.codigo} ${f.nombre} (tipo ${f.tipo || "sin tipo"}) tiene saldo y no entra en ningún rubro: clasifíquela en la ficha (rubros).` }); continue; }
     if (f.dudosa && (Math.abs(f.saldoCorte) > 0.5 || Math.abs(f.montoActual) > 0.5)) observaciones.push({ nivel: "info", control: "clasificacion", texto: `${f.codigo} ${f.nombre}: quedó en «${f.rubroNombre}» por su tipo de cuenta; confirme el rubro en la ficha.` });
+    if (f.rubro === "estimacionIncobrables" && f.montoActual > 0.5) observaciones.push({ nivel: "alto", control: "saldos", texto: `${f.codigo} ${f.nombre}: la estimación por incobrables tiene saldo deudor.` });
     if (!f.porFicha && ["efectivo", "cxcComerciales", "inventarios", "ppe"].includes(f.rubro) && f.montoActual < -0.5) observaciones.push({ nivel: "alto", control: "saldos", texto: `${f.codigo} ${f.nombre}: saldo acreedor (₡${Math.round(f.montoActual).toLocaleString("es-CR")}) en una cuenta de ${f.rubroNombre}: revisar reclasificación o error de registro.` });
     if (!f.porFicha && ["cxpComerciales", "obligacionesCorrientes", "obligacionesNoCorrientes", "impuestosPorPagar", "beneficiosEmpleados"].includes(f.rubro) && f.montoActual < -0.5) observaciones.push({ nivel: "alto", control: "saldos", texto: `${f.codigo} ${f.nombre}: saldo deudor (₡${Math.round(-f.montoActual).toLocaleString("es-CR")}) en una cuenta de ${f.rubroNombre}: pagos sin su factura, anticipos sin aplicar o error de registro.` });
     if (f.rubro === "depreciacionAcumulada" && f.montoActual > 0.5) observaciones.push({ nivel: "alto", control: "saldos", texto: `${f.codigo} ${f.nombre}: la depreciación acumulada tiene saldo deudor.` });
@@ -266,6 +270,21 @@ export function baseMaestra({ cuentas, saldos, movimientos, ficha = null }) {
   filas.push({ id: 0, codigo: "—", nombre: "Resultados de ejercicios anteriores en cuentas de resultados (pendientes de traslado al patrimonio en Odoo)", tipo: "equity_unaffected", rubro: "resultadosAcumulados", rubroNombre: "Resultados acumulados", seccion: "patrimonio", porFicha: false, dudosa: false, virtual: true,
     saldoCorte: 0, saldoComparativo: 0, saldoInicio: 0, debitosActual: 0, creditosActual: 0, debitosAnterior: 0, creditosAnterior: 0, trasladoActual: 0, trasladoAnterior: 0, montoActual: resAntActual, montoAnterior: resAntAnterior, montoInicio: resAntInicio });
   if (Math.abs(resAntActual) > 0.5) observaciones.push({ nivel: "info", control: "integridad", texto: `Hay resultados de ejercicios anteriores sin trasladar al patrimonio en Odoo (₡${Math.round(resAntActual).toLocaleString("es-CR")} al corte): se presentan dentro de Resultados acumulados, como pide la NIC 1.` });
+  // Porción corriente de los préstamos a largo plazo (NIC 1 §69): la ficha trae, por préstamo, lo que vence en los 12
+  // meses siguientes a cada corte (porcion_corriente, porcion_corriente_anterior). Se reclasifica con un par de filas
+  // derivadas (sale del no corriente, entra al corriente); el total del pasivo no cambia.
+  const prestamos = Array.isArray(ficha?.prestamos) ? ficha.prestamos : [];
+  for (const pr of prestamos) {
+    const pcA = Math.round(Number(String(pr.porcion_corriente ?? 0).replace(/[^\d.-]/g, "")) || 0), pcB = Math.round(Number(String(pr.porcion_corriente_anterior ?? 0).replace(/[^\d.-]/g, "")) || 0);
+    if (!pcA && !pcB) continue;
+    const cuenta = filas.find(f => f.rubro === "obligacionesNoCorrientes" && pr.cuenta && (f.codigo === String(pr.cuenta) || f.nombre === String(pr.cuenta)));
+    const etiqueta = `${pr.acreedor || "préstamo"}${pr.operacion ? ` ${pr.operacion}` : ""}`;
+    if (!cuenta) { observaciones.push({ nivel: "alto", control: "clasificacion", texto: `Ficha, préstamo «${etiqueta}»: la cuenta «${pr.cuenta || ""}» no está entre las obligaciones no corrientes; la porción corriente no se reclasificó.` }); continue; }
+    if (pcA > cuenta.montoActual || pcB > cuenta.montoAnterior) observaciones.push({ nivel: "alto", control: "saldos", texto: `Ficha, préstamo «${etiqueta}»: la porción corriente (₡${pcA.toLocaleString("es-CR")}) es mayor que el saldo de la cuenta ${cuenta.codigo} (₡${cuenta.montoActual.toLocaleString("es-CR")}).` });
+    const base = { id: 0, tipo: "liability_non_current", porFicha: true, dudosa: false, virtual: true, saldoCorte: 0, saldoComparativo: 0, saldoInicio: 0, debitosActual: 0, creditosActual: 0, debitosAnterior: 0, creditosAnterior: 0, trasladoActual: 0, trasladoAnterior: 0, montoInicio: 0, prestamo: pr };
+    filas.push({ ...base, codigo: cuenta.codigo, nombre: `Porción corriente ${etiqueta} (vence en 12 meses, según ficha)`, rubro: "porcionCorrienteLP", rubroNombre: "Porción corriente de obligaciones a largo plazo", seccion: "pasivoCorriente", montoActual: pcA, montoAnterior: pcB });
+    filas.push({ ...base, codigo: cuenta.codigo, nombre: `(−) Porción corriente ${etiqueta} reclasificada al pasivo corriente`, rubro: "obligacionesNoCorrientes", rubroNombre: "Obligaciones financieras no corrientes", seccion: "pasivoNoCorriente", montoActual: -pcA, montoAnterior: -pcB });
+  }
   return { filas, ajustesRedondeo: ajustes, observaciones, utilidad: { actual: utilidadActual, anterior: utilidadAnterior } };
 }
 
@@ -405,15 +424,27 @@ export function notasFinancieras({ base, estados, ficha, periodos, extras = {} }
       notas.push(nota); l.nota = n++; continue;
     }
     if (l.rubro === "depreciacionAcumulada") { l.nota = esfLineas.find(x => x.rubro === "ppe")?.nota || null; continue; }
+    if (l.rubro === "estimacionIncobrables") { l.nota = esfLineas.find(x => x.rubro === "cxcComerciales")?.nota || null; continue; }
     const nota = { numero: n, titulo: `${r.nombre} (${r.norma})`, texto: [], tabla, columnas: [colA, colB] };
     if (l.rubro === "cxcComerciales") {
-      nota.texto.push("Las cuentas por cobrar comerciales no devengan intereses y su plazo normal de crédito es de 30 a 60 días. Se miden al costo amortizado menos la estimación por pérdidas crediticias esperadas (NIIF 9, enfoque simplificado).");
-      if (extras.antiguedad) nota.antiguedad = extras.antiguedad; else nota.texto.push("[por completar: antigüedad de saldos y matriz de pérdida crediticia esperada (metodología y supuestos)]");
+      nota.texto.push("Las cuentas por cobrar comerciales no devengan intereses y su plazo normal de crédito es de 30 a 60 días. Se miden al costo amortizado menos la estimación por pérdidas crediticias esperadas (NIIF 9, enfoque simplificado: matriz de provisión por antigüedad).");
+      const est = detalle("estimacionIncobrables", "montoActual", "montoAnterior");
+      if (est.length) nota.tablaExtra = { titulo: "Estimación por pérdidas crediticias esperadas registrada", filas: est };
+      if (extras.antiguedad) {
+        nota.antiguedad = extras.antiguedad;
+        const ecl = extras.antiguedad.ecl;
+        if (ecl) nota.texto.push(`Pérdida crediticia esperada según la matriz de provisión (tasas por tramo de la ficha${extras.antiguedad.tasasPorDefecto ? ", valores por defecto de la firma" : ""}): ₡${Math.round(ecl.total).toLocaleString("es-CR")} sobre una cartera con saldo de ₡${Math.round(extras.antiguedad.total).toLocaleString("es-CR")}; estimación registrada en libros: ₡${Math.round(-sumaRubro(filas, "estimacionIncobrables", "montoActual")).toLocaleString("es-CR")}.${Math.abs(ecl.total + sumaRubro(filas, "estimacionIncobrables", "montoActual")) > 1000 ? " La diferencia se somete a la administración: ajustar la estimación o documentar por qué la matriz no aplica." : ""}`);
+        if (extras.antiguedad.nota) nota.texto.push(extras.antiguedad.nota);
+      } else nota.texto.push("[por completar: antigüedad de saldos y matriz de pérdida crediticia esperada (metodología y supuestos)]");
     }
     if (l.rubro === "inventarios") nota.texto.push("Los inventarios se valúan al costo promedio ponderado o al valor neto realizable, el menor. [por completar: clasificación (materia prima, producto terminado, mercadería) y deterioros reconocidos]");
-    if (l.rubro === "obligacionesCorrientes" || l.rubro === "obligacionesNoCorrientes") {
-      nota.texto.push("Obligaciones con entidades financieras medidas al costo amortizado. [por completar por operación: acreedor, número de operación, tasa de interés, garantías, vencimiento y calendario de pagos]");
-      if (extras.prestamos) nota.movimientos = extras.prestamos;
+    if (l.rubro === "obligacionesCorrientes" || l.rubro === "obligacionesNoCorrientes" || l.rubro === "porcionCorrienteLP") {
+      const lista = Array.isArray(f.prestamos) ? f.prestamos : [];
+      nota.texto.push("Obligaciones con entidades financieras medidas al costo amortizado con el método de la tasa de interés efectiva.");
+      if (lista.length) nota.prestamos = lista.map(pr => ({ acreedor: pr.acreedor || "", operacion: pr.operacion || "", cuenta: pr.cuenta || "", tasa: pr.tasa || "", garantia: pr.garantia || "", vencimiento: pr.vencimiento || "", porcionCorriente: Math.round(Number(String(pr.porcion_corriente ?? 0).replace(/[^\d.-]/g, "")) || 0), calendario: pr.calendario || "" }));
+      else nota.texto.push(txt("préstamos: acreedor, número de operación, tasa, garantías, vencimiento y calendario de pagos (ficha → prestamos)", null));
+      if (l.rubro === "obligacionesNoCorrientes" && !lista.some(pr => pr.porcion_corriente)) nota.texto.push("La porción que vence en los 12 meses siguientes al corte se presenta en el pasivo corriente cuando la ficha trae la tabla de pagos (NIC 1 §69); sin ella, el saldo se muestra completo como no corriente.");
+      if (extras.prestamos && l.rubro !== "porcionCorrienteLP") nota.movimientos = extras.prestamos;
     }
     if (l.rubro === "impuestosPorPagar") nota.texto.push("Incluye el impuesto al valor agregado, retenciones y el impuesto sobre la renta por pagar al cierre.");
     if (l.rubro === "beneficiosEmpleados") nota.texto.push("Beneficios de corto plazo devengados y no pagados al cierre (NIC 19): cargas sociales, vacaciones, aguinaldo y retenciones laborales.");
@@ -540,7 +571,7 @@ export function movimientosPPE(base) {
 }
 // Préstamos (obligaciones financieras corrientes y no corrientes, y arrendamientos): inicial + nuevos − pagos = final.
 export function movimientosPrestamos(base) {
-  const ctas = base.filas.filter(f => ["obligacionesCorrientes", "obligacionesNoCorrientes", "arrendamientosCorrientes", "arrendamientosNoCorrientes"].includes(f.rubro));
+  const ctas = base.filas.filter(f => ["obligacionesCorrientes", "obligacionesNoCorrientes", "arrendamientosCorrientes", "arrendamientosNoCorrientes", "porcionCorrienteLP"].includes(f.rubro));
   if (!ctas.length) return null;
   const periodos = [];
   for (const [id, ini, fin, deb, cred] of [["anterior", "montoInicio", "montoAnterior", "debitosAnterior", "creditosAnterior"], ["actual", "montoAnterior", "montoActual", "debitosActual", "creditosActual"]]) {

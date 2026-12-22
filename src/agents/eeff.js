@@ -9,6 +9,26 @@
 import { idDe, sumarPorCuenta, leerCuentas, codigosDeCuentas, ultimaFechaPorCompania, mesAEvaluar, colones } from "../lib/contable.js";
 import { prepararPaquete, periodosDe, RUBRO_POR_ID } from "../lib/eeff.js";
 
+// Tramos de antigüedad y tasas de pérdida por defecto de la firma (la ficha las puede cambiar: ecl_tasas).
+export const TRAMOS_CXC = [["alDia", "Al día", 0, 0, 0.5], ["d1a30", "1 a 30 días", 1, 30, 1], ["d31a60", "31 a 60 días", 31, 60, 3], ["d61a90", "61 a 90 días", 61, 90, 10], ["d91a180", "91 a 180 días", 91, 180, 25], ["d181a365", "181 a 365 días", 181, 365, 50], ["mas365", "Más de 365 días", 366, Infinity, 100]];
+export function antiguedadCxc(docs, corte, tasas = null, ultimaFecha = null) {
+  const fin = new Date(`${corte}-01T00:00:00Z`); fin.setUTCMonth(fin.getUTCMonth() + 1); fin.setUTCDate(0);   // último día del corte
+  const tasaDe = Object.fromEntries(TRAMOS_CXC.map(([id, , , , def]) => [id, tasas && tasas[id] != null && Number.isFinite(Number(tasas[id])) ? Number(tasas[id]) : def]));
+  const tramos = TRAMOS_CXC.map(([id, tramo]) => ({ id, tramo, monto: 0, documentos: 0, tasa: tasaDe[id], perdida: 0 }));
+  for (const d of docs) {
+    const saldo = Math.abs(Number(d.amount_residual_signed) || 0) * (/refund$/.test(d.move_type) ? -1 : 1);
+    const vence = new Date(`${d.invoice_date_due || d.invoice_date}T00:00:00Z`);
+    const dias = Math.floor((fin - vence) / 86400000);
+    const t = tramos.find(x => { const def = TRAMOS_CXC.find(y => y[0] === x.id); return dias >= def[2] && dias <= def[3]; }) || tramos[0];
+    t.monto += saldo; t.documentos++;
+  }
+  for (const t of tramos) { t.monto = Math.round(t.monto); t.perdida = Math.round(t.monto * t.tasa / 100); }
+  const total = tramos.reduce((s, t) => s + t.monto, 0), ecl = { total: tramos.reduce((s, t) => s + t.perdida, 0) };
+  const hoy = new Date().toISOString().slice(0, 10);
+  const nota = `Antigüedad calculada sobre las facturas con fecha hasta el corte que siguen con saldo pendiente en Odoo al ${hoy}${ultimaFecha && ultimaFecha.slice(0, 7) > corte ? "; como la contabilidad ya tiene movimientos posteriores al corte, los cobros recibidos después del corte no están en esta antigüedad (es una aproximación por defecto; el auxiliar histórico al corte la precisa)" : ""}. Tasas de pérdida por tramo: ${tramos.map(t => `${t.tramo} ${t.tasa} %`).join(", ")}.`;
+  return { corte, tramos, total, ecl, nota, tasasPorDefecto: !tasas };
+}
+
 export const meta = { id: "eeff", nombre: "EEFF NIIF", puesto: "Prepara estados financieros NIIF con sus controles", modelo: "account.move.line", escribe: false };
 
 export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
@@ -63,7 +83,18 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
   await traslados(periodos.anterior.desde, periodos.anterior.hasta, movB);
 
   const ficha = db && db.fichaEeff ? db.fichaEeff(cia) : null;
-  const paquete = prepararPaquete({ compania: compania.name, companiaId: cia, corte: periodos.corte, comparativo: periodos.comparativo, cuentas, saldos, movimientos: { actual: movA, anterior: movB }, ficha: ficha ? { ...ficha.datos, compania: ficha.compania } : null });
+  // Antigüedad de cuentas por cobrar y pérdida crediticia esperada (NIIF 9, enfoque simplificado). Odoo guarda el
+  // saldo pendiente de hoy, no el del corte: la antigüedad se calcula sobre las facturas con fecha hasta el corte que
+  // siguen con saldo, y se dice así en la nota.
+  let antiguedad = null;
+  try {
+    const finCorte = periodos.actual.hasta;
+    const docs = await odoo.leerTodo("account.move", dom([["state", "=", "posted"], ["move_type", "in", ["out_invoice", "out_refund"]], ["payment_state", "in", ["not_paid", "partial"]], ["invoice_date", "<", finCorte]]),
+      ["move_type", "invoice_date", "invoice_date_due", "amount_residual_signed"]);
+    antiguedad = antiguedadCxc(docs, periodos.corte, ficha?.datos?.ecl_tasas || null, ultimas.get(cia)?.ultima || null);
+    log(`${docs.length} facturas de venta con saldo pendiente hasta el corte; pérdida esperada ₡${colones(antiguedad.ecl.total)}`);
+  } catch (e) { log(`Sin antigüedad de cuentas por cobrar: ${e.message}`); }
+  const paquete = prepararPaquete({ compania: compania.name, companiaId: cia, corte: periodos.corte, comparativo: periodos.comparativo, cuentas, saldos, movimientos: { actual: movA, anterior: movB }, ficha: ficha ? { ...ficha.datos, compania: ficha.compania } : null, extras: { antiguedad } });
   paquete.odoo = { cedula: compania.vat || null, ultimaFecha: ultimas.get(cia)?.ultima || null };
 
   const ck = paquete.controles;

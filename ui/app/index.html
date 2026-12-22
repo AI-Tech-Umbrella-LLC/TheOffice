@@ -1355,7 +1355,11 @@ V.eeff = function(){
     '<input class="f" id="efCapital" placeholder="capital social: acciones y valor nominal" style="flex:1;min-width:220px"><input class="f" id="efAutoriza" placeholder="fecha de autorización (p. ej. 15 de octubre de 2026)" style="width:260px">'+
     '<textarea class="f" id="efConting" placeholder="provisiones y contingencias (NIC 37)" style="flex:1;min-width:260px;height:48px"></textarea><textarea class="f" id="efPosterior" placeholder="hechos posteriores (NIC 10)" style="flex:1;min-width:260px;height:48px"></textarea><textarea class="f" id="efFiscal" placeholder="conciliación fiscal (NIC 12): utilidad contable → renta imponible, impuesto corriente y diferido" style="flex:1;min-width:260px;height:48px"></textarea>'+
     '<textarea class="f" id="efRubros" placeholder="rubros: código=rubro, una por línea" style="flex:1;min-width:260px;height:48px"></textarea>'+
-    '<button class="b" type="submit">Guardar ficha EEFF</button></form><div id="efTabla">Cargando…</div><details style="margin-top:8px"><summary class="sub" style="cursor:pointer">Rubros válidos para la ficha</summary><div id="efRubrosLista" class="sub"></div></details></section>';
+    '<textarea class="f" id="efPrestamos" placeholder="préstamos (CSV con encabezados): cuenta;acreedor;operacion;tasa;garantia;vencimiento;porcion_corriente;porcion_corriente_anterior" style="flex:1;min-width:320px;height:48px"></textarea>'+
+    '<input class="f" id="efEcl" placeholder="tasas de pérdida esperada % (opcional): alDia=0,5;d1a30=1;d31a60=3;d61a90=10;d91a180=25;d181a365=50;mas365=100" style="flex:1;min-width:320px">'+
+    '<button class="b" type="submit">Guardar ficha EEFF</button></form><div id="efTabla">Cargando…</div><details style="margin-top:8px"><summary class="sub" style="cursor:pointer">Rubros válidos para la ficha</summary><div id="efRubrosLista" class="sub"></div></details>'+
+    '<h2 style="margin-top:18px">Carril alterno: balance de comprobación (clientes fuera de Odoo)</h2><div class="sub" style="margin-bottom:6px">CSV con encabezados <span class="mono">codigo; nombre; tipo; saldo_corte; saldo_comparativo; saldo_inicio</span> (deudor +, acreedor −; «tipo» es el de Odoo o un alias: efectivo, clientes, inventarios, activo fijo, proveedores, pasivo corriente, largo plazo, patrimonio, resultados acumulados, ingresos, costo, gasto, depreciación). Opcionales: <span class="mono">debitos; creditos; debitos_anterior; creditos_anterior</span>. Las cuentas de resultados vienen «por periodo» (acumulado del año a cada corte, como QuickBooks o un balance de Excel) o «acumuladas» (nunca cerradas, como Odoo).</div>'+
+    '<form class="fila" id="ebForm"><input class="f" id="ebCia" placeholder="nombre de la compañía" style="flex:1;min-width:200px" required><input class="f" type="month" id="ebCorte" title="corte" required><input class="f" type="month" id="ebComp" title="comparativo (vacío = cierre anual anterior)"><select id="ebRes"><option value="por_periodo">resultados por periodo</option><option value="acumulados">resultados acumulados</option></select><input type="file" id="ebArchivo" accept=".csv,text/csv,text/plain"><textarea class="f" id="ebTexto" placeholder="o pegue aquí el CSV" style="flex:1;min-width:300px;height:60px"></textarea><button class="b gh" type="button" id="ebProbar">Revisar</button><button class="b" type="submit">Preparar desde el balance</button></form><div id="ebVista"></div></section>';
 };
 function cargarEeff(){
   api("/api/eeff").then(function(j){ S.eeff=j; pintarEeff(j); var l=$("#efRubrosLista"); if(l) l.innerHTML=(j.rubros||[]).map(function(r){ return '<span class="mono">'+esc(r.id)+'</span> '+esc(r.nombre)+' <i>('+esc(r.estado.toUpperCase())+')</i>'; }).join("<br>"); }).catch(function(e){ var el=$("#eeTabla"); if(el) el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; });
@@ -1401,6 +1405,18 @@ function verEeff(id){
       '<details><summary class="sub" style="cursor:pointer">Base maestra ('+p.base.filas.length+' cuentas): cómo quedó clasificada cada cuenta</summary>'+tabla(["Código","Cuenta","Tipo Odoo","Rubro",{t:d.corte,n:1},{t:d.comparativo,n:1},"Por"], p.base.filas.map(function(f){ return ['<span class="mono">'+esc(f.codigo)+'</span>', esc(f.nombre), '<span class="sub">'+esc(f.tipo)+'</span>', esc(f.rubroNombre)+(f.dudosa?' <span class="est alto">confirmar</span>':''), mon(f.montoActual), mon(f.montoAnterior), '<span class="sub">'+(f.porFicha?"ficha":f.virtual?"derivada":"tipo")+'</span>']; }))+'</details>';
     sec.scrollIntoView({behavior:"smooth"});
   }).catch(function(e){ msg(e.message,true); });
+}
+function importarBalanceEeff(probar){
+  var cia=$("#ebCia").value.trim(), corte=$("#ebCorte").value; if(!cia||!corte) return msg("Nombre de la compañía y corte.",true);
+  var enviar=function(texto){ if(!texto||!texto.trim()) return msg("Pegue el CSV o elija el archivo.",true);
+    api("/api/eeff/importar",{texto:texto, compania:cia, corte:corte, comparativo:$("#ebComp").value||null, resultados:$("#ebRes").value, probar:probar}).then(function(j){
+      var el=$("#ebVista");
+      if(j.probar){ el.innerHTML='<div class="aviso">'+j.cuentas+' cuentas · suma al corte '+mon(j.sumaCorte)+' · suma al comparativo '+mon(j.sumaComparativo)+(j.sumaCorte||j.sumaComparativo?' <b style="color:var(--critico)">(un balance de comprobación tiene que sumar cero)</b>':' <span class="est ok">cuadra</span>')+(j.errores.length?'<br>'+j.errores.map(esc).join("<br>"):'')+'</div>'+tabla(["Código","Cuenta","Tipo",{t:"Saldo corte",n:1},{t:"Saldo comparativo",n:1}], j.vista.map(function(c){ return [esc(c.codigo), esc(c.nombre), esc(c.tipo), mon(c.saldoCorte), mon(c.saldoComparativo)]; })); }
+      else { msg("Estados preparados desde el balance ("+j.cuentas+" cuentas)."+(j.errores.length?" Filas omitidas: "+j.errores.length:"")); el.innerHTML=""; cargarEeff(); verEeff(j.id); }
+    }).catch(function(e){ msg(e.message,true); }); };
+  var f=$("#ebArchivo").files[0];
+  if(f && !$("#ebTexto").value.trim()){ var r=new FileReader(); r.onload=function(){ enviar(String(r.result)); }; r.readAsText(f); }
+  else enviar($("#ebTexto").value);
 }
 function descargarLibroEeff(id){
   var op={ headers:{ "X-Quien": $("#quien").value||"anónimo" }, credentials:"same-origin" }; if($("#token").value) op.headers["Authorization"]="Bearer "+$("#token").value;
@@ -1595,8 +1611,11 @@ $("#main").addEventListener("submit", function(ev){
     var datos={ nombre_legal:v("efNombre"), cedula:v("efCedula"), actividad:v("efActividad"), domicilio:v("efDomicilio"), capital_detalle:v("efCapital"), fecha_autorizacion:v("efAutoriza"), contingencias:v("efConting"), hechos_posteriores:v("efPosterior"), conciliacion_fiscal:v("efFiscal") };
     Object.keys(datos).forEach(function(k){ if(datos[k]===null) delete datos[k]; });
     if(v("efRubros")) datos.rubros=v("efRubros");
+    if(v("efPrestamos")) datos.prestamos=v("efPrestamos");
+    if(v("efEcl")){ var ecl={}; v("efEcl").split(/[;\n]/).forEach(function(par){ var kv=par.split("="); if(kv.length===2&&kv[0].trim()) ecl[kv[0].trim()]=Number(String(kv[1]).replace(",", ".")); }); datos.ecl_tasas=ecl; }
     api("/api/eeff/fichas/"+cia2, datos).then(function(){ msg("Ficha EEFF guardada."); cargarEeff(); }).catch(function(e){ msg(e.message,true); });
     return; }
+  if (ev.target.id==="ebForm"){ ev.preventDefault(); importarBalanceEeff(false); return; }
   if (ev.target.id==="afForm"){ ev.preventDefault();
     var a={ compania:Number($("#afCia").value), descripcion:$("#afDesc").value.trim(), categoria:$("#afCat").value.trim()||null, cuentaAcumulada:$("#afAcu").value.trim(), cuentaGasto:$("#afGas").value.trim(),
       cuentaActivo:$("#afCta").value.trim()||null, costo:$("#afCosto").value.trim(), residual:$("#afRes").value.trim()||0, vidaMeses:$("#afVida").value?Number($("#afVida").value):null, inicio:$("#afIni").value, hechoHasta:$("#afHecho").value||null, activoAsociado:$("#afAsoc").value.trim()||null };
@@ -1713,13 +1732,16 @@ $("#main").addEventListener("click", function(ev){
     $("#fiSaldo").value=f.saldo_favor!=null?f.saldo_favor:""; $("#fiSaldoMes").value=f.saldo_confirmado_en||""; $("#fiNotas").value=(f.particularidades||{}).notas||""; $("#fiForm").scrollIntoView({behavior:"smooth"}); }
   else if (t.id==="hzActualizar"){ accionDecl("/actualizar",{},"Cifras actualizadas: vuelve a preparada."); }
   else if (d.verEeff){ ev.preventDefault(); verEeff(d.verEeff); }
+  else if (t.id==="ebProbar"){ importarBalanceEeff(true); }
   else if (t.id==="eeLibro"){ descargarLibroEeff(S.eeffActual.id); }
   else if (t.id==="eeRevisar"){ var nr=prompt("Marcar como revisado (nota opcional):",""); if(nr===null) return; api("/api/eeff/"+S.eeffActual.id+"/revisar",{nota:nr}).then(function(){ msg("Revisado."); cargarEeff(); verEeff(S.eeffActual.id); }).catch(function(e){ msg(e.message,true); }); }
   else if (t.id==="eeBorrar"){ if(!confirm("¿Borrar este paquete? (se puede volver a preparar)")) return; api("/api/eeff/"+S.eeffActual.id+"/borrar",{}).then(function(){ $("#eeDetalle").hidden=true; cargarEeff(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.editarFichaEeff){ ev.preventDefault(); var fe=(S.fichasEeff||[]).find(function(y){ return String(y.compania_id)===String(d.editarFichaEeff); }); var dd=(fe&&fe.datos)||{};
     var sel2=$("#efCia"); if(![].some.call(sel2.options,function(o){ return o.value===String(d.editarFichaEeff); })) sel2.insertAdjacentHTML("beforeend",'<option value="'+esc(d.editarFichaEeff)+'">'+esc(fe?fe.compania:d.editarFichaEeff)+'</option>');
     sel2.value=String(d.editarFichaEeff); $("#efNombre").value=dd.nombre_legal||""; $("#efCedula").value=dd.cedula||""; $("#efActividad").value=dd.actividad||""; $("#efDomicilio").value=dd.domicilio||""; $("#efCapital").value=dd.capital_detalle||""; $("#efAutoriza").value=dd.fecha_autorizacion||""; $("#efConting").value=dd.contingencias||""; $("#efPosterior").value=dd.hechos_posteriores||""; $("#efFiscal").value=dd.conciliacion_fiscal||"";
-    $("#efRubros").value=dd.rubros?Object.keys(dd.rubros).map(function(k){ return k+"="+dd.rubros[k]; }).join("\n"):""; $("#efForm").scrollIntoView({behavior:"smooth"}); }
+    $("#efRubros").value=dd.rubros?Object.keys(dd.rubros).map(function(k){ return k+"="+dd.rubros[k]; }).join("\n"):"";
+    $("#efPrestamos").value=dd.prestamos&&dd.prestamos.length?["cuenta;acreedor;operacion;tasa;garantia;vencimiento;porcion_corriente;porcion_corriente_anterior"].concat(dd.prestamos.map(function(p){ return [p.cuenta,p.acreedor,p.operacion,p.tasa,p.garantia,p.vencimiento,p.porcion_corriente||"",p.porcion_corriente_anterior||""].join(";"); })).join("\n"):"";
+    $("#efEcl").value=dd.ecl_tasas?Object.keys(dd.ecl_tasas).map(function(k){ return k+"="+dd.ecl_tasas[k]; }).join(";"):""; $("#efForm").scrollIntoView({behavior:"smooth"}); }
   else if (t.id==="hzRectificar"){ var mr=prompt("¿Por qué se rectifica esta declaración presentada? (queda en la auditoría; la Oficina recalcula ese periodo desde Odoo y la rectificativa necesitará la autorización de dos personas)",""); if(!mr) return; t.disabled=true; msg("Recalculando el periodo desde Odoo…");
     api("/api/hacienda/"+S.decl.id+"/rectificar",{motivo:mr}).then(function(j){ msg(j.sinCambios?"Rectificativa creada, pero las cifras de Odoo son las mismas que se presentaron: ajuste o rechace.":"Rectificativa creada (#"+j.id+"). Falta la autorización de dos personas."); cargarHacienda(); verDeclaracion(j.id); }).catch(function(e){ t.disabled=false; msg(e.message,true); }); }
   else if (t.id==="hzAutorizar"){ var na2=prompt("Autorizar esta rectificativa con su nombre. Nota (opcional):",""); if(na2===null) return; accionDecl("/autorizar",{nota:na2}); }

@@ -590,6 +590,18 @@ export class BaseDeDatos {
     if (r.changes) this.auditar(quien, "revisar", "eeff", id, nota ? { nota } : null);
     return r.changes > 0;
   }
+  // Cliente fuera de Odoo (carril alterno de EEFF: balance de comprobación subido): id propio ≥ 950000 en fichas_eeff,
+  // separado de los externos de IVA para que Hacienda no les prepare declaraciones.
+  clienteExternoEeff(nombre, quien) {
+    this.#tablaEeff();
+    const n = String(nombre || "").trim();
+    const prev = this.uno("SELECT compania_id FROM fichas_eeff WHERE lower(compania)=lower(?) AND compania_id >= 950000", n);
+    if (prev) return prev.compania_id;
+    const max = this.uno("SELECT MAX(compania_id) m FROM fichas_eeff WHERE compania_id >= 950000");
+    const id = Math.max(950000, (max?.m || 0) + 1);
+    this.guardarFichaEeff(id, { compania: n, fuente: "balance" }, quien);
+    return id;
+  }
   borrarEeff(id, quien) { this.#tablaEeff(); const r = this.correr("DELETE FROM eeff WHERE id=? AND estado='preparado'", id); if (r.changes) this.auditar(quien, "borrar", "eeff", id, null); return r.changes > 0; }
   static normDua(n) { return String(n || "").toUpperCase().replace(/[^0-9A-Z]/g, ""); }
   duas({ companiaId = null, estado = null } = {}) {

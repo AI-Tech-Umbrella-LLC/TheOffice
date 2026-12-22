@@ -129,15 +129,25 @@ test("Agente EEFF: lee Odoo por compañía y corte, separa el asiento de cierre 
   try {
     const malo = await post("/api/eeff/fichas/7", { rubros: "1.01.04=noExiste" });
     assert.equal(malo.status, 400);
-    const f = await post("/api/eeff/fichas/7", { nombre_legal: "Comercial Ejemplo Sociedad Anónima", cedula: "3-101-000000", actividad: "comercio", domicilio: "San José", rubros: "1.01.02=cxcRelacionadas", contingencias: "Ninguna.", hechos_posteriores: "Ninguno.", fecha_autorizacion: "15 de octubre de 2026", capital_detalle: "100 acciones comunes de ₡100.000", conciliacion_fiscal: "Sin diferencias entre la utilidad contable y la renta imponible." });
+    const f = await post("/api/eeff/fichas/7", { nombre_legal: "Comercial Ejemplo Sociedad Anónima", cedula: "3-101-000000", actividad: "comercio", domicilio: "San José", rubros: "1.01.03=otrosActivosCorrientes", contingencias: "Ninguna.", hechos_posteriores: "Ninguno.", fecha_autorizacion: "15 de octubre de 2026", capital_detalle: "100 acciones comunes de ₡100.000", conciliacion_fiscal: "Sin diferencias entre la utilidad contable y la renta imponible.",
+      prestamos: "cuenta;acreedor;operacion;tasa;garantia;vencimiento;porcion_corriente;porcion_corriente_anterior\n2.02.01;Banco Nacional;001-2024;9,5 %;prendaria sobre el vehículo;2030-03-01;1200000;1000000" });
     assert.equal(f.status, 200);
-    assert.equal(db.fichaEeff(7).datos.rubros["1.01.02"], "cxcRelacionadas");
+    assert.equal(db.fichaEeff(7).datos.rubros["1.01.03"], "otrosActivosCorrientes");
     const r2 = await post("/api/eeff/preparar", { compania: 7, corte: "2026-09" });
     assert.equal(r2.status, 200); const j2 = await r2.json();
     assert.ok(j2.id && j2.eeff.completo, "con la ficha completa el paquete es definitivo: " + JSON.stringify(j2.eeff.checklist));
     const det = await (await get(`/api/eeff/${j2.id}`)).json();
-    assert.equal(det.paquete.base.filas.find(x => x.codigo === "1.01.02").rubro, "cxcRelacionadas");
+    assert.equal(det.paquete.base.filas.find(x => x.codigo === "1.01.03").rubro, "otrosActivosCorrientes");
     assert.ok(det.paquete.notas.notas[0].texto[0].startsWith("Comercial Ejemplo Sociedad Anónima, cédula jurídica 3-101-000000"));
+    // porción corriente del préstamo según la ficha: sale del no corriente y entra al corriente; el pasivo total no cambia; el control 8 sigue en ₡0
+    const esfL = det.paquete.estados.esf.secciones.flatMap(x => x.lineas);
+    assert.equal(esfL.find(l => l.rubro === "porcionCorrienteLP").actual, 1200000); assert.equal(esfL.find(l => l.rubro === "porcionCorrienteLP").anterior, 1000000);
+    assert.equal(esfL.find(l => l.rubro === "obligacionesNoCorrientes").actual, 6500000 - 1200000);
+    assert.equal(det.paquete.estados.esf.actual.pasivo, fila.paquete.estados.esf.actual.pasivo);
+    assert.ok(det.paquete.controles.controles.every(c => c.estado === "OK"), JSON.stringify(det.paquete.controles.controles.filter(c => c.estado !== "OK")));
+    const notaPrest = det.paquete.notas.notas.find(x => x.prestamos); assert.ok(notaPrest && notaPrest.prestamos[0].acreedor === "Banco Nacional");
+    const notaCxc = det.paquete.notas.notas.find(x => x.antiguedad); assert.ok(notaCxc, "la nota de cuentas por cobrar trae antigüedad");
+    assert.equal(notaCxc.antiguedad.total, 0, "en el libro de juguete no hay facturas con saldo");
     const lista = await (await get("/api/eeff")).json();
     assert.equal(lista.eeff.length, 2); assert.ok(lista.rubros.length > 30);
     // el libro Excel: un zip con las nueve hojas pedidas más la base maestra, y las cifras de los estados por fórmula
@@ -147,13 +157,65 @@ test("Agente EEFF: lee Odoo por compañía y corte, separa el asiento de cierre 
     assert.equal(buf.readUInt32LE(0), 0x04034b50, "es un zip");
     const filas = leerXLSX(buf);   // el lector propio abre la primera hoja (Resumen Ejecutivo)
     assert.ok(filas.some(f => f.some(c => String(c).includes("Comercial Ejemplo"))), "el libro se abre con el lector de la propia Oficina");
-    const entradas = new Map(leerZip(buf).map(e => [e.nombre, e.datos.toString("utf8")])), xml = entradas.get("xl/workbook.xml"), esf = entradas.get("xl/worksheets/sheet2.xml");
+    const entradas = new Map(leerZip(buf).map(e => [e.nombre, e.datos.toString("utf8")])), xml = entradas.get("xl/workbook.xml"), esf = entradas.get("xl/worksheets/sheet3.xml");
     assert.ok(esf.includes("SUMIF(&apos;Base maestra&apos;!$D:$D") || esf.includes("SUMIF('Base maestra'!$D:$D"), "el ESF toma sus cifras de la base maestra por fórmula");
-    for (const n of ["Resumen Ejecutivo", "ESF", "ERI", "ECP", "EFE", "Notas", "Conciliaciones", "Checklist", "Validaciones", "Base maestra"]) assert.ok(xml.includes(`name="${n}"`), `hoja ${n}`);
+    for (const n of ["Portada", "Resumen Ejecutivo", "ESF", "ERI", "ECP", "EFE", "Notas", "Conciliaciones", "Checklist", "Validaciones", "Base maestra"]) assert.ok(xml.includes(`name="${n}"`), `hoja ${n}`);
     // revisado y borrado
     assert.deepEqual(await (await post(`/api/eeff/${j2.id}/revisar`, { nota: "listo para el banco" })).json(), { ok: true });
     assert.equal(db.eeff(j2.id).estado, "revisado"); assert.equal(db.eeff(j2.id).revisado_por, "victor");
     assert.deepEqual(await (await post(`/api/eeff/${j2.id}/borrar`, {})).json(), { ok: false }, "un revisado no se borra");
     assert.deepEqual(await (await post(`/api/eeff/${resumen.eeff}/borrar`, {})).json(), { ok: true });
   } finally { api.close(); }
+});
+
+test("Antigüedad de cuentas por cobrar y pérdida esperada: tramos por días vencidos al corte, tasas de la ficha o de la firma, notas de crédito restan", async () => {
+  const { antiguedadCxc } = await import("../src/agents/eeff.js");
+  const docs = [
+    { move_type: "out_invoice", invoice_date: "2026-09-10", invoice_date_due: "2026-10-10", amount_residual_signed: 100000 },   // no vencida al 30/09
+    { move_type: "out_invoice", invoice_date: "2026-08-01", invoice_date_due: "2026-09-01", amount_residual_signed: 200000 },   // 29 días
+    { move_type: "out_invoice", invoice_date: "2026-05-01", invoice_date_due: "2026-05-31", amount_residual_signed: 300000 },   // 122 días
+    { move_type: "out_refund", invoice_date: "2026-05-15", invoice_date_due: "2026-05-15", amount_residual_signed: -50000 },    // nota de crédito: resta en su tramo (138 días)
+    { move_type: "out_invoice", invoice_date: "2024-01-01", invoice_date_due: "2024-01-31", amount_residual_signed: 10000 }     // > 365
+  ];
+  const a = antiguedadCxc(docs, "2026-09");
+  const t = Object.fromEntries(a.tramos.map(x => [x.id, x]));
+  assert.equal(t.alDia.monto, 100000); assert.equal(t.d1a30.monto, 200000); assert.equal(t.d91a180.monto, 250000); assert.equal(t.mas365.monto, 10000);
+  assert.equal(a.total, 560000);
+  assert.equal(a.ecl.total, Math.round(100000 * 0.005) + Math.round(200000 * 0.01) + Math.round(250000 * 0.25) + 10000, "tasas por defecto de la firma");
+  assert.ok(a.tasasPorDefecto);
+  const b = antiguedadCxc(docs, "2026-09", { alDia: 0, d1a30: 0, d91a180: 50, mas365: 100 });
+  assert.equal(b.ecl.total, 125000 + 10000); assert.ok(!b.tasasPorDefecto);
+});
+
+test("Carril alterno: un balance de comprobación en CSV (cliente fuera de Odoo, resultados por periodo) produce el mismo paquete con sus controles en ₡0", async () => {
+  const { importarBalance } = await import("../src/servicio/eeff.js");
+  const db = new BaseDeDatos(":memory:");
+  // la misma contabilidad de juguete, como la daría QuickBooks: cuentas de balance con saldo a cada corte y cuentas de
+  // resultados con el acumulado del año a cada corte (se cierran al inicio de cada año)
+  const { libro, CUENTAS: CTAS, ASIENTOS: AS } = await import("./simulado/eeff.js");
+  const p = periodosDe("2026-09");
+  const saldo = hasta => libro(AS, { hasta });
+  const ptd = (desde, hasta) => libro(AS.filter(([f, ls]) => !ls.some(([c]) => /^equity/.test(CTAS.find(x => x.id === c).tipo)) || !ls.some(([c]) => /^(income|expense)/.test(CTAS.find(x => x.id === c).tipo))), { desde, hasta });
+  const sC = saldo(p.actual.hasta), sB = saldo(p.anterior.hasta), sI = saldo(p.anterior.desde), rA = ptd("2026-01-01", p.actual.hasta), rB = ptd("2025-01-01", p.anterior.hasta), rI = ptd("2024-01-01", p.anterior.desde);
+  const filas = ["codigo;nombre;tipo;saldo_corte;saldo_comparativo;saldo_inicio"];
+  for (const c of CTAS) {
+    const esRes = /^(income|expense)/.test(c.tipo);
+    let a = esRes ? (rA.get(c.id)?.balance || 0) : (sC.get(c.id)?.balance || 0), b = esRes ? (rB.get(c.id)?.balance || 0) : (sB.get(c.id)?.balance || 0), i = esRes ? (rI.get(c.id)?.balance || 0) : (sI.get(c.id)?.balance || 0);
+    // QuickBooks mete los resultados de años anteriores en utilidades retenidas: el saldo de patrimonio los incluye
+    if (c.id === 12) { a += ( [...sC].filter(([k]) => /^(income|expense)/.test(CTAS.find(x => x.id === k).tipo)).reduce((t, [, v]) => t + v.balance, 0) - [...rA].filter(([k]) => /^(income|expense)/.test(CTAS.find(x => x.id === k).tipo)).reduce((t, [, v]) => t + v.balance, 0) );
+      b += ( [...sB].filter(([k]) => /^(income|expense)/.test(CTAS.find(x => x.id === k).tipo)).reduce((t, [, v]) => t + v.balance, 0) - [...rB].filter(([k]) => /^(income|expense)/.test(CTAS.find(x => x.id === k).tipo)).reduce((t, [, v]) => t + v.balance, 0) ); }
+    filas.push(`${c.codigo};${c.nombre};${c.tipo};${a};${b};${i}`);
+  }
+  const texto = filas.join("\n");
+  const prueba = importarBalance({ db, texto, compania: "Cliente QuickBooks", corte: "2026-09", quien: "victor", probar: true });
+  assert.ok(prueba.ok && prueba.probar); assert.equal(prueba.cuentas, 18); assert.equal(prueba.sumaCorte, 0); assert.equal(prueba.sumaComparativo, 0); assert.deepEqual(prueba.errores, []);
+  const r = importarBalance({ db, texto, compania: "Cliente QuickBooks", corte: "2026-09", quien: "victor" });
+  assert.ok(r.ok, r.error); assert.ok(r.companiaId >= 950000, "cliente externo con id propio");
+  const paq = db.eeff(r.id).paquete;
+  assert.equal(paq.estados.eri.actual.utilidadNeta, 3550000); assert.equal(paq.estados.eri.anterior.utilidadNeta, 3000000, "los resultados por periodo se leen con su cierre implícito");
+  assert.equal(paq.estados.esf.actual.patrimonio, 17950000, "el mismo patrimonio que la corrida desde Odoo");
+  for (const c of paq.controles.controles) assert.equal(c.estado, "OK", `control ${c.numero}: ${JSON.stringify(c.pruebas.filter(x => x.diferencia))}`);
+  assert.ok(!paq.base.observaciones.some(o => o.nivel === "critico"), JSON.stringify(paq.base.observaciones.filter(o => o.nivel === "critico")));
+  assert.equal(importarBalance({ db, texto: "codigo;nombre;tipo;saldo_corte\n1;Caja;rarísimo;10", compania: "X", corte: "2026-09", quien: "v", probar: true }).errores.length, 1);
+  assert.match(importarBalance({ db, texto, compania: "", corte: "2026-09", quien: "v" }).error, /nombre/);
 });
