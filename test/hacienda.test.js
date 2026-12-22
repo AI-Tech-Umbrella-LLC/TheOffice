@@ -372,6 +372,13 @@ test("API: pendientes para el plugin, aprobar en rojo exige nota, presentar solo
     assert.equal(n.status, 200);
     const { RUTAS_CON_SESION } = await import("../src/servicio/seguridad.js");
     assert.ok(RUTAS_CON_SESION.some(re => re.test("/api/hacienda/5/aprobar")) && RUTAS_CON_SESION.some(re => re.test("/api/hacienda/5/presentada")));
+    assert.ok(RUTAS_CON_SESION.some(re => re.test("/api/hacienda/5/rectificar")) && RUTAS_CON_SESION.some(re => re.test("/api/hacienda/5/autorizar")), "rectificar y autorizar exigen sesión personal desde afuera");
+    // rectificar por la API y autorizar sin sesión personal: la Oficina lo rechaza (403) aunque venga con el token de servicio
+    const rr = await post(`/api/hacienda/${id}/rectificar`, { motivo: "prueba" });
+    assert.equal(rr.status, 200); const rect = await rr.json();
+    assert.equal((await post(`/api/hacienda/${rect.id}/autorizar`, { nota: "x" })).status, 403);
+    assert.equal((await get(`/api/hacienda/${id}`)).rectificativas.length, 1);
+    assert.equal((await get("/api/hacienda/pendientes")).declaraciones.some(x => x.id === rect.id), false, "sin autorizaciones el plugin no la ve");
   } finally { api.close(); }
 });
 
@@ -887,4 +894,74 @@ test("Ficha: una compañía excluida no se declara ni se lista; las particularid
   assert.ok(!db.fichaIva(1).particularidades.excluida);
   const otra = await agente.ejecutar({ odoo: new OdooSimulado(structuredClone(datos)), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
   assert.ok(otra.paquetes.some(p => p.companiaId === 1 && p.impuesto === "150"), "vuelve a declararse");
+});
+
+test("Rectificativa con doble autorización: se prepara desde la presentada recalculando solo ese periodo y esa compañía; el plugin no la toca hasta que dos personas distintas la autorizan; queda ligada a la original con las dos versiones", async () => {
+  const { db, corridas, raiz } = servicio();
+  await corridas.correr("hacienda");
+  const d = db.declaraciones({ impuesto: "150" })[0];
+  assert.ok(db.decidirDeclaracion(d.id, "aprobada", "victor"));
+  assert.ok(db.presentarDeclaracion(d.id, { numero: "1501234567" }, "victor"));
+  const pagarOriginal = db.declaracion(d.id).paquete.totales.pagar;
+  // una rectificativa solo nace de una presentada, con motivo
+  assert.equal((await hacienda.rectificar({ db, corridas, id: d.id, motivo: "", quien: "victor" })).codigo, 400);
+  // aparece una compra de febrero que no estaba cuando se presentó (Odoo cambió)
+  const inst = JSON.parse(readFileSync(join(raiz, "sim.json"), "utf8"));
+  inst["account.move"].push({ id: 500, company_id: [1, "Ceiba"], move_type: "in_invoice", state: "posted", date: "2026-02-27", invoice_date: "2026-02-27", partner_id: [10, "Proveedor Uno"], e_key: "50699", amount_untaxed: 200000, reversed_entry_id: false });
+  inst["account.move.line"].push({ id: 5000, company_id: [1, "Ceiba"], move_id: [500, "M500"], move_type: "in_invoice", date: "2026-02-27", parent_state: "posted", tax_ids: [2], balance: 200000, tax_line_id: false, account_id: [600, "Gastos"] },
+    { id: 5001, company_id: [1, "Ceiba"], move_id: [500, "M500"], move_type: "in_invoice", date: "2026-02-27", parent_state: "posted", tax_ids: [], balance: 26000, tax_line_id: [2, "IVA 13% compras"], account_id: [210, "IVA por pagar"] });
+  writeFileSync(join(raiz, "sim.json"), JSON.stringify(inst));
+  // el periodo de trabajo de la Oficina sigue siendo el mismo; la rectificativa recalcula febrero para Ceiba
+  const r = await hacienda.rectificar({ db, corridas, id: d.id, motivo: "factura de compra que llegó tarde", quien: "victor" });
+  assert.ok(r.ok, r.error); assert.equal(r.recalculada, true); assert.equal(r.sinCambios, false);
+  const corrida = db.corrida(r.corridaId);
+  assert.equal(corrida.totales.parcial, true, "la corrida fue parcial (un mes, una compañía)");
+  const rect = db.declaracion(r.id);
+  assert.equal(rect.tipo, "rectificativa"); assert.equal(rect.rectifica_id, d.id); assert.equal(rect.periodo, d.periodo); assert.equal(rect.estado, "preparada");
+  assert.equal(rect.motivo, "factura de compra que llegó tarde");
+  assert.equal(rect.paquete.extra.rectifica.numero, "1501234567", "guarda el acuse de la original");
+  assert.equal(rect.paquete.extra.rectifica.totales.pagar, pagarOriginal, "y las cifras presentadas");
+  assert.ok(rect.paquete.totales.pagar < pagarOriginal && rect.paquete.totales.compras === db.declaracion(d.id).paquete.totales.compras + 200000, "las nuevas traen la compra tardía y su crédito");
+  assert.ok(rect.juez.observaciones.some(o => o.regla === "rectificativa" && /1501234567/.test(o.texto)));
+  assert.equal(db.declaracion(d.id).estado, "presentada", "la original no se toca");
+  assert.equal(db.declaracion(d.id).desactualizada, 0, "la diferencia ya tiene su rectificativa");
+  assert.equal((await hacienda.rectificar({ db, corridas, id: d.id, motivo: "otra", quien: "victor" })).codigo, 409, "una sola rectificativa abierta por declaración");
+  // sin las dos autorizaciones el plugin no la ve ni la puede cargar
+  assert.equal(hacienda.cargable(rect), false);
+  assert.equal(hacienda.registrarCarga({ db, id: rect.id, cuerpo: { campos: {}, borradorGuardado: false }, quien: "plugin" }).codigo, 409);
+  assert.equal(hacienda.autorizar({ db, id: rect.id, quien: "plugin (David)", correo: null }).codigo, 403, "sin sesión personal no se autoriza");
+  const a1 = hacienda.autorizar({ db, id: rect.id, quien: "Victor <victor@firma.test>", correo: "victor@firma.test", nota: "revisado el DUA" });
+  assert.equal(a1.autorizada, false); assert.equal(a1.faltan, 1);
+  assert.equal(hacienda.autorizar({ db, id: rect.id, quien: "Victor <victor@firma.test>", correo: "VICTOR@firma.test" }).codigo, 409, "la misma persona no cuenta dos veces");
+  assert.equal(hacienda.cargable(db.declaracion(rect.id)), false);
+  const a2 = hacienda.autorizar({ db, id: rect.id, quien: "Jessica <jessica@firma.test>", correo: "jessica@firma.test" });
+  assert.equal(a2.autorizada, true);
+  const lista = db.declaracion(rect.id);
+  assert.equal(lista.autorizaciones.length, 2); assert.ok(hacienda.cargable(lista));
+  const res = hacienda.resumen(lista);
+  assert.equal(res.tipo, "rectificativa"); assert.equal(res.autorizada, true); assert.equal(res.rectifica.numero, "1501234567"); assert.equal(res.autorizaciones[0].quien, "Victor <victor@firma.test>");
+  assert.equal(hacienda.autorizar({ db, id: rect.id, quien: "Otro <otro@firma.test>", correo: "otro@firma.test" }).codigo, 409, "ya no se autoriza más: pasa al ciclo normal");
+  // el plugin la digita en el portal (no hay borrador en una rectificación) y la Oficina la compara
+  const carga = hacienda.registrarCarga({ db, id: rect.id, cuerpo: { campos: Object.fromEntries(lista.paquete.casillas.map(c => [c.id, c.monto])), borradorGuardado: false, notas: "rectificativa digitada, sin guardar" }, quien: "plugin" });
+  assert.equal(carga.ok, true); assert.equal(carga.diferencias.length, 0);
+  assert.ok(db.decidirDeclaracion(rect.id, "aprobada", "victor"));
+  assert.ok(db.presentarDeclaracion(rect.id, { numero: "1509999999" }, "victor"));
+  // el saldo que arrastra el mes siguiente sale de la rectificativa, no de la original
+  const ant = db.declaracionAnterior(1, "150", "2026-03");
+  assert.equal(ant.periodo, "2026-02"); assert.equal(ant.favor, db.declaracion(rect.id).paquete.totales.favor);
+  assert.deepEqual(db.rectificativasDe(d.id).map(x => [x.id, x.estado]), [[rect.id, "presentada"]]);
+  // una corrida normal posterior no toca la rectificativa (su clave lleva sufijo)
+  await corridas.correr("hacienda");
+  assert.equal(db.declaracion(rect.id).estado, "presentada");
+});
+
+test("Corrida parcial de Hacienda: --mes y --empresa recalculan un periodo ya pasado sin mover el periodo de trabajo", async () => {
+  const datos = instancia();
+  datos["res.company"].push({ id: 2, name: "Otra", vat: "3101000002" });
+  const r = await agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, args: ["--mes=2026-01", "--empresa=1"] });
+  assert.equal(r.mes, "2026-01"); assert.equal(r.totales.parcial, true); assert.equal(r.totales.companias, 1);
+  assert.ok(r.paquetes.every(p => p.companiaId === 1));
+  assert.equal(r.paquetes.find(p => p.impuesto === "150").totales.ventas, 100000, "enero: solo la venta de enero");
+  await assert.rejects(agente.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: {}, log: () => {}, args: ["--mes=2026-13"] }), /AAAA-MM/);
+  await assert.rejects(agente.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: {}, log: () => {}, args: ["--empresa=99"] }), /No existe la compañía/);
 });

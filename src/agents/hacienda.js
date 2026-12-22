@@ -17,15 +17,28 @@ const VENTA = ["out_invoice", "out_refund"], COMPRA = ["in_invoice", "in_refund"
 const CAMPOS_ESTADO_MH = ["state_tributacion", "mh_status", "state_send_invoice", "estado_hacienda"];
 const colones = x => Math.round(Number(x) || 0).toLocaleString("es-CR");
 
-export async function ejecutar({ odoo, cfg, log, db = null }) {
+export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
   const t0 = Date.now();
+  // --mes=AAAA-MM y --empresa=<id>: una corrida parcial (p. ej. para rectificar un periodo ya presentado de un
+  // cliente sin mover el periodo de trabajo de la Oficina). Sin argumentos, el periodo de siempre y todas.
+  const arg = n => { const a = (args || []).find(x => String(x).startsWith(`--${n}=`)); return a ? String(a).slice(n.length + 3) : null; };
+  const mesPedido = arg("mes"), empresaPedida = arg("empresa") ? Number(arg("empresa")) : null;
+  if (mesPedido && !/^\d{4}-(0[1-9]|1[0-2])$/.test(mesPedido)) throw new Error(`--mes tiene que ser AAAA-MM (vino «${mesPedido}»).`);
   await odoo.conectar();
+  if (empresaPedida) {   // las lecturas de asientos y líneas se limitan a esa compañía (lo demás se lee igual)
+    const base = odoo;
+    odoo = new Proxy(base, { get(t, k) {
+      if (k === "leerTodo") return (modelo, dominio, campos, opc) => base.leerTodo(modelo, ["account.move", "account.move.line"].includes(modelo) ? [...dominio, ["company_id", "=", empresaPedida]] : dominio, campos, opc);
+      const v = Reflect.get(t, k); return typeof v === "function" ? v.bind(t) : v;
+    } });
+  }
   const ultimas = await ultimaFechaPorCompania(odoo);
-  const mes = mesAEvaluar(cfg, cfg.HACIENDA_MES, ultimas);
+  const mes = mesAEvaluar(cfg, mesPedido || cfg.HACIENDA_MES, ultimas);
   const anio = mes.slice(0, 4);
   const [d, h] = rangoMes(mes), [dA, hA] = rangoMes(sumarMeses(mes, -1));
-  log(`Periodo ${mes}`);
-  const companias = new Map((await odoo.leer("res.company", "search_read", [[], ["name", "vat", "partner_id"]], {})).map(c => [c.id, c]));
+  log(`Periodo ${mes}${empresaPedida ? ` · solo compañía ${empresaPedida}` : ""}`);
+  const companias = new Map((await odoo.leer("res.company", "search_read", [empresaPedida ? [["id", "=", empresaPedida]] : [], ["name", "vat", "partner_id"]], {})).map(c => [c.id, c]));
+  if (empresaPedida && !companias.size) throw new Error(`No existe la compañía ${empresaPedida} en Odoo.`);
   // Partes relacionadas (Error 31, revisión de Victor del 15-dic): las define la ficha de IVA de cada cliente
   // (particularidades.relacionadas: cédulas o ids de contacto). Ya no son «cualquier compañía de la instancia»:
   // la instancia es multicompañía y tiene clientes sin relación entre sí.
@@ -495,7 +508,7 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   }
 
   const de = imp => paquetes.filter(p => p.impuesto === imp);
-  const totales = { periodo: mes, companias: companias.size - companiasExcluidas.length, excluidas: companiasExcluidas.length, declaraciones150: de("150").length, declaraciones270: de("270").length, declaraciones102: de("102").length,
+  const totales = { periodo: mes, parcial: Boolean(mesPedido || empresaPedida) || undefined, companias: companias.size - companiasExcluidas.length, excluidas: companiasExcluidas.length, declaraciones150: de("150").length, declaraciones270: de("270").length, declaraciones102: de("102").length,
     ivaAPagar: r2(de("150").reduce((t, p) => t + p.totales.pagar, 0)), saldosAFavor: r2(de("150").reduce((t, p) => t + p.totales.favor, 0)),
     rojo: paquetes.filter(p => p.juez.semaforo === "rojo").length, amarillo: paquetes.filter(p => p.juez.semaforo === "amarillo").length, verde: paquetes.filter(p => p.juez.semaforo === "verde").length,
     sinClasificar: sinClasificar.size };

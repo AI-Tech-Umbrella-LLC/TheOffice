@@ -29,6 +29,15 @@ sitio de Hacienda.
 | `OFICINA_TOKEN` | Su token personal (`ofi_…`): se crea en la Oficina → Hacienda → «Token para el plugin» y se muestra una vez. Lo que el plugin haga queda a su nombre; se revoca desde ahí mismo. (Vacío si corre local sin usuarios) |
 | `OFICINA_QUIEN` | Nombre que queda en la auditoría, p. ej. `plugin (Victor)` |
 
+## Rectificativas (v0.8)
+
+Una declaración ya presentada solo se corrige con una rectificativa que la Oficina preparó y que **dos personas
+distintas** autorizaron en la Oficina (pestaña Hacienda). `declaraciones_pendientes` la trae con `tipo: "rectificativa"`,
+`autorizada: true`, `autorizaciones` y `rectifica` (número de acuse y totales presentados). Solo entonces el plugin toca
+**Rectificar** en Realizadas, digita el paquete nuevo sobre el prellenado, relee, llama `registrar_carga`
+(`borradorGuardado: false`: el portal no guarda borradores al rectificar) y deja la rectificativa en pantalla para que la
+persona la presente. Con una autorización o ninguna, se detiene y avisa.
+
 ## Flujo
 
 1. La Oficina (agente Hacienda) prepara los paquetes y el juez los marca. Pestaña **Hacienda**.

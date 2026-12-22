@@ -502,6 +502,9 @@ export class BaseDeDatos {
       creado_en   TEXT NOT NULL, actualizado_en TEXT
     )`);
     try { this.db.exec("ALTER TABLE declaraciones ADD COLUMN presentacion TEXT"); } catch { /* ya existe */ }   // JSON: lo que dijo el portal al presentar (saldo de la Cuenta Tributaria, retenciones, pago)
+    // Rectificativas (doble autorización): una fila aparte por cada rectificación de una declaración ya presentada,
+    // ligada a la original (rectifica_id) y con la lista de quiénes la autorizaron; el plugin solo la toca con dos.
+    for (const col of ["tipo TEXT NOT NULL DEFAULT 'original'", "rectifica_id INTEGER", "motivo TEXT", "autorizaciones TEXT"]) { try { this.db.exec(`ALTER TABLE declaraciones ADD COLUMN ${col}`); } catch { /* ya existe */ } }
     // La ficha de IVA de cada cliente: lo que no sale de Odoo y vale todo el año (factor y su tipo, cómo
     // clasifica sus ventas sin IVA, particularidades, el nombre exacto en el portal) y el libro de saldos
     // (saldo a favor vigente en la Cuenta Tributaria y cuándo se confirmó). Los clientes que no están en
@@ -612,7 +615,7 @@ export class BaseDeDatos {
   #filaDeclaracion(d) {
     if (!d) return null;
     const j = k => (d[k] ? JSON.parse(d[k]) : null);
-    return { ...d, paquete: j("paquete"), juez: j("juez"), ajustes: j("ajustes"), carga: j("carga"), paquete_nuevo: j("paquete_nuevo"), presentacion: j("presentacion") };
+    return { ...d, tipo: d.tipo || "original", paquete: j("paquete"), juez: j("juez"), ajustes: j("ajustes"), carga: j("carga"), paquete_nuevo: j("paquete_nuevo"), presentacion: j("presentacion"), autorizaciones: j("autorizaciones") || [] };
   }
   // Lo que el agente armó. Las preparadas/revisadas se reemplazan; las que ya se cargaron o aprobaron se
   // marcan desactualizadas si las cifras cambiaron (la persona decide).
@@ -659,7 +662,7 @@ export class BaseDeDatos {
   ajustesDeclaracion(clave) { const d = this.uno("SELECT ajustes FROM declaraciones WHERE clave=?", clave); return d && d.ajustes ? JSON.parse(d.ajustes) : null; }
   // La última declaración del mismo impuesto antes de este periodo (para el saldo a favor que arrastra).
   declaracionAnterior(companiaId, impuesto, periodo) {
-    const d = this.uno("SELECT periodo, paquete FROM declaraciones WHERE compania_id=? AND impuesto=? AND periodo<? AND estado IN ('aprobada','presentada') ORDER BY periodo DESC LIMIT 1", companiaId, impuesto, periodo);
+    const d = this.uno("SELECT periodo, paquete FROM declaraciones WHERE compania_id=? AND impuesto=? AND periodo<? AND estado IN ('aprobada','presentada') ORDER BY periodo DESC, id DESC LIMIT 1", companiaId, impuesto, periodo);   // si hay rectificativa presentada, manda la más nueva
     return d ? { periodo: d.periodo, favor: JSON.parse(d.paquete).totales.favor || 0 } : null;
   }
   ajustarDeclaracion(id, ajustes, quien) {
@@ -702,6 +705,42 @@ export class BaseDeDatos {
     this.auditar(quien, "presentar", "declaracion", id, { numero });
     return true;
   }
+  // Rectificativa de una declaración presentada: fila nueva (clave con sufijo |R<n>) ligada a la original, con el
+  // paquete nuevo y, en extra.rectifica, lo presentado (número de acuse, totales y casillas) para comparar las dos
+  // versiones. Solo puede haber una rectificativa abierta por declaración.
+  crearRectificativa(originalId, { paquete, juez, motivo, quien }) {
+    const o = this.#filaDeclaracion(this.uno("SELECT * FROM declaraciones WHERE id=?", originalId));
+    if (!o) return { error: "No existe esa declaración.", codigo: 404 };
+    if (o.estado !== "presentada") return { error: `Solo se rectifica una declaración presentada (esta está ${o.estado}).`, codigo: 409 };
+    const abierta = this.uno("SELECT id FROM declaraciones WHERE rectifica_id=? AND estado NOT IN ('presentada','rechazada')", originalId);
+    if (abierta) return { error: `Ya hay una rectificativa abierta (#${abierta.id}) de esa declaración.`, codigo: 409, id: abierta.id };
+    const n = (this.uno("SELECT COUNT(*) n FROM declaraciones WHERE rectifica_id=?", originalId) || { n: 0 }).n + 1;
+    const clave = `${o.impuesto}|${o.compania_id}|${o.periodo}|R${n}`;
+    const { juez: _j, ...p } = paquete;
+    const conOriginal = { ...p, extra: { ...(p.extra || {}), rectifica: { id: o.id, numero: o.numero_presentacion, presentadaEn: o.presentada_en, totales: o.paquete.totales, casillas: (o.paquete.casillas || []).map(c => ({ id: c.id, etiqueta: c.etiqueta, monto: c.monto })) } } };
+    const ahora = this.#ahora();
+    const r = this.correr("INSERT INTO declaraciones (clave, impuesto, compania_id, compania, periodo, corrida_id, paquete, juez, tipo, rectifica_id, motivo, autorizaciones, creado_en) VALUES (?,?,?,?,?,?,?,?,'rectificativa',?,?,'[]',?)",
+      clave, o.impuesto, o.compania_id, o.compania, o.periodo, o.corrida_id, JSON.stringify(conOriginal), JSON.stringify(juez || null), o.id, motivo, ahora);
+    const id = Number(r.lastInsertRowid);
+    this.correr("UPDATE declaraciones SET desactualizada=0, paquete_nuevo=NULL, actualizado_en=? WHERE id=?", ahora, o.id);   // la diferencia ya tiene su rectificativa
+    this.auditar(quien, "rectificar", "declaracion", o.id, { rectificativa: id, motivo });
+    return { ok: true, id };
+  }
+  // Autorización de una rectificativa: dos personas distintas (con sesión), cada una una vez.
+  autorizarRectificativa(id, { quien, correo, nota = null }) {
+    const d = this.#filaDeclaracion(this.uno("SELECT * FROM declaraciones WHERE id=?", id));
+    if (!d) return { error: "No existe esa declaración.", codigo: 404 };
+    if (d.tipo !== "rectificativa") return { error: "Solo las rectificativas llevan autorización doble.", codigo: 400 };
+    if (!["preparada", "revisada"].includes(d.estado)) return { error: `La rectificativa está ${d.estado}: ya no se autoriza.`, codigo: 409 };
+    const clave = String(correo || quien).toLowerCase();
+    if (new Set(d.autorizaciones.map(a => String(a.correo || a.quien).toLowerCase())).size >= 2) return { error: "La rectificativa ya tiene sus dos autorizaciones.", codigo: 409 };
+    if (d.autorizaciones.some(a => String(a.correo || a.quien).toLowerCase() === clave)) return { error: "Esta persona ya autorizó esta rectificativa; la segunda autorización tiene que ser de otra.", codigo: 409 };
+    const lista = [...d.autorizaciones, { quien, correo: correo || null, cuando: this.#ahora(), nota: nota || null }];
+    this.correr("UPDATE declaraciones SET autorizaciones=?, actualizado_en=? WHERE id=?", JSON.stringify(lista), this.#ahora(), id);
+    this.auditar(quien, "autorizar", "declaracion", id, { autorizaciones: lista.length, nota });
+    return { ok: true, autorizaciones: lista };
+  }
+  rectificativasDe(originalId) { return this.todos("SELECT * FROM declaraciones WHERE rectifica_id=? ORDER BY id", originalId).map(d => this.#filaDeclaracion(d)); }
   // Toma el paquete nuevo que llegó después de cargar/aprobar: vuelve a 'preparada'.
   tomarPaqueteNuevo(id, quien) {
     const d = this.#filaDeclaracion(this.uno("SELECT * FROM declaraciones WHERE id=?", id));

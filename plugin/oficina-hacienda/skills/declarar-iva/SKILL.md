@@ -6,9 +6,10 @@ description: >
   "declarar el IVA de las compañías" or "registrar el número de la declaración". It takes the
   declarations the Oficina already prepared, fills them as DRAFTS in the TRIBU-CR portal inside
   the user's own browser session, reads every field back, and reports to the Oficina. It never
-  clicks Presentar or Pagar.
+  clicks Presentar or Pagar. It touches Rectificar only for a rectificativa that two different
+  people authorized in the Oficina.
 metadata:
-  version: "0.5.0"
+  version: "0.8.0"
 ---
 
 # Declarar IVA (formulario 150) en TRIBU-CR
@@ -31,6 +32,12 @@ clics de la persona.
 5. Si algo del portal no se entiende (una pantalla distinta, un campo que no existe), detenerse en
    esa compañía, tomar captura, reportar con `registrar_carga` con `borradorGuardado: false` y la
    nota de lo que pasó, y seguir con la siguiente.
+6. **Rectificar** solo con doble autorización. El botón «Rectificar» de Realizadas se toca
+   únicamente cuando la declaración que dio la Oficina es `tipo: "rectificativa"` con
+   `autorizada: true` (dos personas distintas en `autorizaciones`) y su `rectifica.numero` es el
+   acuse de esa fila. Con una autorización o ninguna, con una declaración `original`, o si el
+   número no coincide: no tocarlo, Cancelar si el diálogo se abrió, avisar y reportar. La
+   autorización se da en la Oficina (pestaña Hacienda), nunca desde el plugin.
 
 ## Antes de empezar
 
@@ -52,10 +59,12 @@ clics de la persona.
    `guardar_ficha_iva`. Leer `references/casillas-150.md` para saber a qué campo del portal va cada casilla.
 2. En el portal, ir a Declaraciones → pestaña **Pendientes** → la fila «150 - Impuesto al valor
    agregado» del periodo (AAAAMM) → **Realizar**. Elegir la compañía por cédula, no por nombre
-   parecido: la razón social es `nombreOvi` de la ficha (si no hay, la de Odoo). Si el periodo no está en Pendientes (ya está en **Realizadas**), no crear otra ni tocar
-   **Rectificar** (el botón de cada fila de Realizadas abre «¿Está seguro de que quiere rectificar…?»:
-   Cancelar): avisar y reportar. El formulario tiene cinco secciones que se recorren con «Siguiente»
-   y acordeones por tarifa que hay que abrir; está en `references/casillas-150.md`.
+   parecido: la razón social es `nombreOvi` de la ficha (si no hay, la de Odoo). Si el periodo no está en Pendientes (ya está en **Realizadas**) y la declaración es
+   `original`, no crear otra ni tocar **Rectificar** (el botón de cada fila de Realizadas abre «¿Está
+   seguro de que quiere rectificar…?»: Cancelar): avisar y reportar; si hace falta rectificar, lo
+   pide una persona en la Oficina y pasa por la doble autorización (sección «Rectificativas»). El
+   formulario tiene cinco secciones que se recorren con «Siguiente» y acordeones por tarifa que
+   hay que abrir; está en `references/casillas-150.md`.
 3. Si el portal muestra valores **prellenados** (los que Hacienda arma desde las facturas
    electrónicas), anotarlos por casilla ANTES de escribir nada: van en `prellenado`.
 4. Escribir el monto de cada casilla del paquete en su campo, en colones enteros, sin puntos ni
@@ -67,6 +76,35 @@ clics de la persona.
 8. Llamar `registrar_carga` con id, `campos`, `prellenado` (si hubo), `capturas`,
    `borradorGuardado: true` y, en `notas`, cualquier cosa rara. Leer la respuesta: si vienen
    `diferencias`, decirlas a la persona; la Oficina ya puso la declaración en rojo.
+
+## Rectificativas (doble autorización)
+
+Una declaración ya presentada solo se corrige con una **rectificativa** que la Oficina preparó
+(desde la presentada: «Rectificar…», con el motivo) y que **dos personas distintas** autorizaron
+con su sesión. El plugin no decide ni autoriza nada; verifica y digita.
+
+1. `declaraciones_pendientes` la trae solo cuando ya está autorizada. Antes de tocar el portal,
+   llamar `declaracion` con el id y comprobar: `tipo === "rectificativa"`, `autorizada === true`,
+   dos nombres distintos en `autorizaciones`, `rectifica.numero` (acuse de la presentada) y el
+   `motivo`. Decirle a la persona qué cambia: `paquete.extra.rectifica.totales` (lo presentado)
+   contra `paquete.totales` (lo nuevo). Si falta cualquiera de esas cosas, detenerse y avisar.
+2. En el portal: Declaraciones → **Realizadas** → la fila del periodo cuyo número de declaración
+   es `rectifica.numero` (mismo impuesto, misma compañía por cédula). Solo en esa fila, pulsar
+   **Rectificar** y aceptar el diálogo «¿Está seguro de que quiere rectificar…?».
+3. El formulario abre **prellenado con lo presentado**. Anotar esos valores por casilla (van en
+   `prellenado`), y escribir en cada casilla el monto del paquete nuevo, en colones enteros.
+   Los campos de selección se fijan según la ficha, nunca se confía en el valor que traen.
+4. Una rectificación en el portal **no tiene «Guardar borrador»**: solo «Presentar» o «Cancelar».
+   No pulsar ninguno de los dos. Releer cada campo, tomar captura
+   (`150R-<compañía>-<periodo>.png`) y llamar `registrar_carga` con `campos`, `prellenado`,
+   `capturas`, `borradorGuardado: false` y `notas: "rectificativa digitada, sin guardar; queda en
+   pantalla para que la persona la presente"`. Si la Oficina responde que faltan autorizaciones,
+   salir con **Cancelar** y avisar.
+5. Dejar la rectificativa digitada en pantalla y decirle a la persona que la revise y que
+   **Presentar** es su clic. Después, registrar el número nuevo con `registrar_presentacion` igual
+   que siempre; la Oficina liga la rectificativa a la original y guarda las dos versiones.
+6. Si la persona cierra sin presentar, la rectificativa sigue pendiente en la Oficina: se vuelve a
+   digitar otro día; nada se perdió.
 
 ## Después: aprobar y presentar
 
