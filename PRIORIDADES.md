@@ -4,7 +4,18 @@
 > Objetivo: dejarlo listo lo antes posible. Este archivo lo leen Claude Code y Duet para saber dónde estamos.
 > Los entregables están en orden; los marcados *(propuesta)* esperan confirmación de Memo.
 
-## Estado (18-dic-2026)
+## Estado (22-dic-2026)
+
+- Repo en `AI-Tech-Umbrella-LLC/TheOffice` (transferido el 21-dic; `memogrg/TheOffice` redirige). `main` protegido: PR + check
+  `pruebas` verde. Railway en el workspace «AI Tech Umbrella», mismo servicio y URL; despliega `main` (ya sin commit fijado).
+- PR #21 (David): ficha `excluida` (compañías de prueba fuera de Hacienda) y las particularidades de la ficha se funden.
+- **Rectificativas con doble autorización** (pedido de Victor, 22-dic; rama `feat/rectificativas-doble-aprobacion`): desde
+  una presentada → «Rectificar…» con motivo; la Oficina recalcula ese periodo para esa compañía (`--mes`, `--empresa`) sin
+  mover el periodo de trabajo; la rectificativa queda ligada a la original (acuse, cifras de las dos versiones); dos personas
+  distintas con sesión la autorizan; solo entonces el plugin (0.8.0) toca «Rectificar» en el portal y la digita; presentar
+  sigue siendo el clic de la persona. 160 pruebas.
+
+## Estado anterior (18-dic-2026)
 
 - `main` al 18-dic (`2b93627`): integradas las correcciones de la revisión de Victor del 15-dic. **157 pruebas en verde.**
   - PR #14 (Error 30): IVA de importaciones (agencia aduanal o DUA) como crédito candidato, autorrepercusión aparte.

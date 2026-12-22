@@ -5,6 +5,13 @@
 //   dio el portal; el clic de presentar lo da la persona). rechazada vuelve a preparada en la corrida
 //   siguiente. Nada aquí escribe en Odoo ni entra al portal.
 //
+//   Rectificativas (pedido de Victor, dic-2026): una declaración ya presentada se rectifica con una fila nueva
+//   ligada a la original (tipo 'rectificativa', rectifica_id) que guarda las cifras de las dos versiones. El plugin
+//   solo toca «Rectificar» en el portal cuando la rectificativa tiene la autorización de DOS personas distintas con
+//   sesión (autorizaciones); con una, se detiene y avisa. Después sigue el ciclo normal: cargada → aprobada →
+//   presentada (presentar sigue siendo el clic de la persona). La Oficina puede prepararla para un periodo ya
+//   presentado aunque el periodo de trabajo vaya más atrás (corrida parcial: --mes y --empresa).
+//
 // El juez tiene dos capas: las reglas (src/lib/hacienda.js, siempre) y un modelo de lenguaje que lee
 // el paquete y dice en palabras qué le parece raro. El modelo no cambia cifras: solo puede dejar el
 // semáforo igual o ponerlo peor.
@@ -310,6 +317,7 @@ export function registrarCarga({ db, id, cuerpo, quien }) {
   if (!d) return { error: "No existe esa declaración.", codigo: 404 };
   if (!["preparada", "revisada", "cargada"].includes(d.estado)) return { error: `La declaración está ${d.estado}.`, codigo: 409 };
   if (d.desactualizada) return { error: "Las cifras cambiaron después de la última corrida: actualice la declaración antes de cargarla.", codigo: 409 };
+  if (d.tipo === "rectificativa" && !autorizada(d)) return { error: `La rectificativa no tiene las ${AUTORIZACIONES_RECTIFICATIVA} autorizaciones: el plugin no debe tocar «Rectificar» ni digitarla.`, codigo: 409 };
   const campos = cuerpo.campos && typeof cuerpo.campos === "object" ? cuerpo.campos : {};
   const prellenado = cuerpo.prellenado && typeof cuerpo.prellenado === "object" ? cuerpo.prellenado : null;
   const toleranciaCredito = Number(cuerpo.toleranciaCredito) || 5;
@@ -374,7 +382,9 @@ export function resumen(d) {
     semaforo: d.juez?.semaforo || null, observaciones: (d.juez?.observaciones || []).length, ia: Boolean(d.juez?.ia), totales: d.paquete.totales, porValidar: Boolean(d.paquete.porValidar),
     desactualizada: Boolean(d.desactualizada), carga: d.carga ? { fecha: d.carga.fecha, diferencias: d.carga.diferencias.length, difPrellenado: d.carga.difPrellenado ? d.carga.difPrellenado.length : null, borradorGuardado: d.carga.borradorGuardado } : null,
     decidio: d.decidio, nota: d.nota, numero: d.numero_presentacion, presentadaEn: d.presentada_en, notificadaEn: d.notificada_en, actualizadaEn: d.actualizado_en || d.creado_en, decididoEn: d.decidido_en, creadoEn: d.creado_en,
-    fuente: d.paquete.extra?.fuente || "odoo", nombreOvi: d.paquete.extra?.ficha?.nombreOvi || null, factor: d.paquete.totales.proporcion ?? null, tipoFactor: d.paquete.totales.tipoFactor || null, presentacion: d.presentacion || null };
+    fuente: d.paquete.extra?.fuente || "odoo", nombreOvi: d.paquete.extra?.ficha?.nombreOvi || null, factor: d.paquete.totales.proporcion ?? null, tipoFactor: d.paquete.totales.tipoFactor || null, presentacion: d.presentacion || null,
+    tipo: d.tipo || "original", ...(d.tipo === "rectificativa" ? { rectificaId: d.rectifica_id, motivo: d.motivo, autorizaciones: (d.autorizaciones || []).map(a => ({ quien: a.quien, cuando: a.cuando, nota: a.nota })), autorizada: autorizada(d), autorizacionesNecesarias: AUTORIZACIONES_RECTIFICATIVA,
+      rectifica: d.paquete.extra?.rectifica ? { numero: d.paquete.extra.rectifica.numero, presentadaEn: d.paquete.extra.rectifica.presentadaEn, totales: d.paquete.extra.rectifica.totales } : null } : {}) };
 }
 
 // El flujo de un periodo, paso por paso y con quién lo hace: lo que la pestaña Hacienda muestra arriba
@@ -400,4 +410,49 @@ export function flujo(lista, { juezIA = false, plugin = null, ultimaCorrida = nu
   ];
 }
 // Lo que el plugin puede cargar: pendiente, sin rojo, con cifras al día.
-export const cargable = d => ["preparada", "revisada"].includes(d.estado) && d.juez?.semaforo !== "rojo" && !d.desactualizada;
+// Dos personas distintas (con sesión) tienen que autorizar una rectificativa antes de que el plugin la toque.
+export const AUTORIZACIONES_RECTIFICATIVA = 2;
+export const autorizada = d => d.tipo === "rectificativa" && new Set((d.autorizaciones || []).map(a => String(a.correo || a.quien).toLowerCase())).size >= AUTORIZACIONES_RECTIFICATIVA;
+export const cargable = d => ["preparada", "revisada"].includes(d.estado) && d.juez?.semaforo !== "rojo" && !d.desactualizada && (d.tipo !== "rectificativa" || autorizada(d));
+
+// --- Rectificativa de una declaración presentada ---
+// Las cifras nuevas salen de Odoo: si la original ya tiene paquete_nuevo (una corrida posterior dio otras cifras),
+// se usa ese; si no, se corre Hacienda solo para ese periodo y esa compañía (sin mover el periodo de trabajo).
+export async function rectificar({ db, corridas = null, id, motivo, quien }) {
+  const motivoLimpio = String(motivo || "").trim();
+  if (!motivoLimpio) return { error: "Diga por qué se rectifica (queda en la auditoría y en la rectificativa).", codigo: 400 };
+  let d = db.declaracion(id);
+  if (!d) return { error: "No existe esa declaración.", codigo: 404 };
+  if (d.tipo === "rectificativa") return { error: "Una rectificativa no se rectifica: rectifique la declaración original (o esta, cuando esté presentada).", codigo: 409 };
+  if (d.estado !== "presentada") return { error: `Solo se rectifica una declaración presentada (esta está ${d.estado}).`, codigo: 409 };
+  let corridaId = null, recalculada = false;
+  if (!d.paquete_nuevo && corridas && d.paquete.extra?.fuente !== "resumen") {
+    try { const r = await corridas.correr("hacienda", [`--mes=${d.periodo}`, `--empresa=${d.compania_id}`], { quienPide: quien }); corridaId = r.corridaId; recalculada = true; }
+    catch (e) { return { error: `No se pudieron recalcular las cifras de ${d.periodo}: ${e.message}`, codigo: 502 }; }
+    d = db.declaracion(id);
+  }
+  const base = d.paquete_nuevo || { ...d.paquete, juez: d.juez };
+  const { juez, ...paquete } = base;
+  const sinCambios = JSON.stringify(paquete.totales) === JSON.stringify(d.paquete.totales);
+  const r = db.crearRectificativa(id, { paquete, juez: juez || juezDeReglas(paquete), motivo: motivoLimpio, quien });
+  if (r.error) return r;
+  const nueva = db.declaracion(r.id);
+  const obs = [...(nueva.juez?.observaciones || []).filter(o => o.regla !== "rectificativa")];
+  obs.push({ regla: "rectificativa", nivel: sinCambios ? "alto" : "info", texto: sinCambios
+    ? `Rectificativa de la declaración N.º ${d.numero_presentacion || d.id}: las cifras de Odoo son las mismas que se presentaron. Si el cambio va por un ajuste (proporción, saldo anterior), hágalo aquí antes de autorizar; si no, recházela.`
+    : `Rectificativa de la declaración N.º ${d.numero_presentacion || d.id} (presentada ${String(d.presentada_en || "").slice(0, 10)}): a pagar pasa de ₡${colones(d.paquete.totales.pagar)} a ₡${colones(paquete.totales.pagar)}, a favor de ₡${colones(d.paquete.totales.favor)} a ₡${colones(paquete.totales.favor)}. Hace falta la autorización de ${AUTORIZACIONES_RECTIFICATIVA} personas distintas antes de que el plugin la digite en el portal.` });
+  db.reemplazarPaqueteDeclaracion(r.id, nueva.paquete, { ...(nueva.juez || {}), observaciones: obs, semaforo: peor(nueva.juez?.semaforo || "verde", semaforoDe(obs)) });   // sin mover el estado: sigue preparada
+  return { ok: true, id: r.id, corridaId, recalculada, sinCambios, declaracion: resumen(db.declaracion(r.id)) };
+}
+
+export function autorizar({ db, id, quien, correo = null, nota = null }) {
+  if (!correo) return { error: "La autorización de una rectificativa exige sesión personal (usuario con contraseña o token personal): no vale el token de servicio ni un nombre escrito a mano.", codigo: 403 };
+  const d = db.declaracion(id);
+  if (!d) return { error: "No existe esa declaración.", codigo: 404 };
+  if (d.juez?.semaforo === "rojo") return { error: "Está en rojo: resuelva lo que marca el juez antes de autorizar la rectificativa.", codigo: 400 };
+  const r = db.autorizarRectificativa(id, { quien, correo, nota });
+  if (r.error) return r;
+  const n = new Set(r.autorizaciones.map(a => String(a.correo || a.quien).toLowerCase())).size;
+  return { ok: true, autorizaciones: r.autorizaciones, autorizada: n >= AUTORIZACIONES_RECTIFICATIVA, faltan: Math.max(0, AUTORIZACIONES_RECTIFICATIVA - n),
+    mensaje: n >= AUTORIZACIONES_RECTIFICATIVA ? "Rectificativa autorizada por dos personas: el plugin ya puede digitarla en el portal (Rectificar). Presentar sigue siendo un clic de la persona." : `Autorización registrada. Falta ${AUTORIZACIONES_RECTIFICATIVA - n} de otra persona antes de que el plugin la toque.` };
+}

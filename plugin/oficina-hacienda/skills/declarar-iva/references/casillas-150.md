@@ -100,14 +100,17 @@ de que la persona presente, leer en la Cuenta Tributaria el saldo a favor que qu
 `registrar_presentacion` (`saldoCuentaTributaria`), junto con el impuesto del periodo, las
 retenciones de tarjeta y lo pagado: así la Oficina mantiene el libro de saldos del cliente.
 
-## Rectificaciones (Error 38)
+## Rectificaciones (Error 38; doble autorización desde v0.8)
 
 Una rectificación en el OVi **no tiene «Guardar borrador»**: solo «Presentar» o «Cancelar». El plugin no puede dejarla
 guardada: la digita, relee cada casilla, llama `registrar_carga` con `borradorGuardado: false` y la nota
-«rectificación digitada, sin guardar», y sale con **Cancelar**. Además el formulario abre **prellenado con lo
-presentado**: comparar sin redigitar no prueba nada; para comparar hay que digitar desde cero (o usar «Consultar
-declaración» para leer lo presentado). Cada campo de selección (la pregunta de arriba, «No lo utilizaré» del pago
-diferido, «requiero usar créditos») se fija según la ficha, nunca se confía en el valor por defecto.
+«rectificativa digitada, sin guardar; queda en pantalla para que la persona la presente», y la deja abierta para que
+la persona pulse Presentar (si la Oficina rechaza la carga por falta de autorizaciones, sale con **Cancelar**). Además
+el formulario abre **prellenado con lo presentado**: esos valores van en `prellenado` y se escribe encima el paquete
+nuevo; para comparar sin rectificar se usa «Consultar declaración». Cada campo de selección (la pregunta de arriba,
+«No lo utilizaré» del pago diferido, «requiero usar créditos») se fija según la ficha, nunca se confía en el valor por
+defecto. El botón **Rectificar** solo se toca con una rectificativa de la Oficina `autorizada` por dos personas (ver
+SKILL.md, «Rectificativas»).
 
 ## Modo comparación (piloto en paralelo)
 
@@ -126,6 +129,7 @@ La Oficina marca las diferencias igual que en una carga real; nadie aprueba nada
 - Si el portal muestra prellenado y es distinto, **no** sobreescribir sin reportarlo: anotar el
   prellenado, escribir el valor del paquete, y dejar que la Oficina muestre la diferencia.
 - En la lista de **Realizadas**, el botón de cada fila es **Rectificar** (abre un diálogo «¿Está
-  seguro de que quiere rectificar…?»): **nunca** pulsarlo; si aparece el diálogo, Cancelar. Para
-  ver una declaración presentada se hace clic en la fila (texto del periodo o número) y luego en
-  **Consultar declaración**.
+  seguro de que quiere rectificar…?»): no pulsarlo salvo para una rectificativa de la Oficina con
+  dos autorizaciones y cuyo `rectifica.numero` sea el de esa fila; en cualquier otro caso, si
+  aparece el diálogo, Cancelar. Para ver una declaración presentada se hace clic en la fila (texto
+  del periodo o número) y luego en **Consultar declaración**.

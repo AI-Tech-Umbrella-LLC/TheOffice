@@ -106,6 +106,7 @@ export function crearApi(opciones) {
     const args = [];
     if (cuerpo.empresa) args.push(`--empresa=${cuerpo.empresa}`);
     if (cuerpo.revisarTodo) args.push("--revisar-todo");
+    if (p.agente === "hacienda" && cuerpo.mes) { if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(cuerpo.mes))) return error(400, "mes: AAAA-MM."); args.push(`--mes=${cuerpo.mes}`); }
     // Nunca --aplicar ni --enviar por aquí: eso pasa por la cola de aprobaciones.
     const { corridaId, resumen, resultado } = await ctx.corridas.correr(p.agente, args, { quienPide: quien });
     return { corridaId, resumen, totales: resultado.totales, alertas: resultado.alertas };
@@ -377,7 +378,11 @@ export function crearApi(opciones) {
   ruta("GET", "/api/hacienda/fichas/:compania", (q, p, c, quien, ctx) => ctx.db.fichaIva(Number(p.compania)) || error(404, "Sin ficha para esa compañía."));
   ruta("POST", "/api/hacienda/fichas/:compania", (q, p, cuerpo, quien, ctx) => { const r = hacienda.guardarFicha({ db: ctx.db, companiaId: Number(p.compania), datos: cuerpo, quien, companias: companiasDe(ctx) }); return r.error ? error(400, r.error) : r; });
   ruta("POST", "/api/hacienda/importar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.importarResumen({ db: ctx.db, texto: cuerpo.texto, periodo: cuerpo.periodo || null, quien, companias: companiasDe(ctx), probar: cuerpo.probar === true }); return r.error ? error(400, r.error) : r; });
-  ruta("GET", "/api/hacienda/:id", (q, p, c, quien, ctx) => { const d = ctx.db.declaracion(Number(p.id)); return d ? { ...hacienda.resumen(d), paquete: d.paquete, juez: d.juez, ajustes: d.ajustes, cargaDetalle: d.carga, paqueteNuevo: d.paquete_nuevo ? { totales: d.paquete_nuevo.totales } : null } : error(404, "No existe esa declaración."); });
+  ruta("GET", "/api/hacienda/:id", (q, p, c, quien, ctx) => { const d = ctx.db.declaracion(Number(p.id)); return d ? { ...hacienda.resumen(d), paquete: d.paquete, juez: d.juez, ajustes: d.ajustes, cargaDetalle: d.carga, paqueteNuevo: d.paquete_nuevo ? { totales: d.paquete_nuevo.totales } : null,
+    rectificativas: d.tipo === "rectificativa" ? [] : ctx.db.rectificativasDe(d.id).map(hacienda.resumen), yaAutorice: Boolean(ctx.usuario && (d.autorizaciones || []).some(a => String(a.correo || "").toLowerCase() === String(ctx.usuario.correo || "").toLowerCase())) } : error(404, "No existe esa declaración."); });
+  // Rectificativas: se crea desde la presentada (recalcula ese periodo para esa compañía) y la autorizan dos personas distintas con sesión.
+  ruta("POST", "/api/hacienda/:id/rectificar", async (q, p, cuerpo, quien, ctx) => { const r = await hacienda.rectificar({ db: ctx.db, corridas: ctx.corridas, id: Number(p.id), motivo: cuerpo.motivo, quien }); return r.error ? error(r.codigo || 400, r.error) : r; });
+  ruta("POST", "/api/hacienda/:id/autorizar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.autorizar({ db: ctx.db, id: Number(p.id), quien, correo: ctx.usuario?.correo || null, nota: cuerpo.nota || null }); return r.error ? error(r.codigo || 400, r.error) : r; });
   ruta("POST", "/api/hacienda/:id/ajustar", (q, p, cuerpo, quien, ctx) => { const r = hacienda.ajustar({ db: ctx.db, id: Number(p.id), ajustes: cuerpo, quien }); return r.error ? error(400, r.error) : { ok: true, totales: r.paquete?.totales, semaforo: r.juez?.semaforo }; });
   ruta("POST", "/api/hacienda/:id/juez", async (q, p, cuerpo, quien, ctx) => { const r = await hacienda.juezIA({ db: ctx.db, cfg: ctx.cfg, id: Number(p.id), quien }); return r.error ? error(400, r.error) : r; });
   ruta("POST", "/api/hacienda/:id/cargada", (q, p, cuerpo, quien, ctx) => { const r = hacienda.registrarCarga({ db: ctx.db, id: Number(p.id), cuerpo, quien }); return r.error ? error(r.codigo || 400, r.error) : r; });
@@ -387,6 +392,7 @@ export function crearApi(opciones) {
     if (d.juez?.semaforo === "rojo" && cuerpo.aunEnRojo !== true) return error(400, "Está en rojo: resuelva lo que marca el juez, o apruebe indicando aunEnRojo con una nota.");
     if (d.juez?.semaforo === "rojo" && !String(cuerpo.nota || "").trim()) return error(400, "Para aprobar en rojo hace falta una nota.");
     if (d.desactualizada) return error(409, "Las cifras cambiaron en la última corrida: actualice la declaración primero.");
+    if (d.tipo === "rectificativa" && !hacienda.autorizada(d)) return error(409, `La rectificativa necesita la autorización de ${hacienda.AUTORIZACIONES_RECTIFICATIVA} personas distintas antes de aprobarse.`);
     return ctx.db.decidirDeclaracion(d.id, "aprobada", quien, cuerpo.nota || null) ? { ok: true, mensaje: "Aprobada. Presentar en TRIBU-CR sigue siendo un clic de una persona; después registre el número." } : error(409, `La declaración está ${d.estado}.`);
   });
   ruta("POST", "/api/hacienda/:id/rechazar", (q, p, cuerpo, quien, ctx) => { if (!String(cuerpo.motivo || "").trim()) return error(400, "Diga por qué."); return { ok: ctx.db.decidirDeclaracion(Number(p.id), "rechazada", quien, cuerpo.motivo) }; });
