@@ -2,7 +2,7 @@
 // pide sesión personal; límite de intentos; JSON y mismo origen en los POST; cabeceras.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -186,4 +186,35 @@ test("Contable de arranque: ADMIN_CORREO crea el contable con contraseña tempor
   const c = db.asegurarContable({ correo: "otro@firma.cr", clave: "clave-de-variable" });
   assert.equal(c.claveDeVariable, true); assert.equal(c.claveTemporal, null); assert.ok(db.verificarClave("otro@firma.cr", "clave-de-variable"));
   assert.equal(db.usuarioPorCorreo("otro@firma.cr").clave_temporal, 1, "la de la variable también es temporal: se cambia al entrar");
+});
+
+test("Archivo del plugin para otra persona: un contable con sesión emite el token de otro contable y recibe el oficina-hacienda.json; receptores y tokens no pueden", async () => {
+  const { db, srv, url } = await levantar({});
+  try {
+    const ana = db.crearUsuario({ correo: "ana@firma.cr", nombre: "Ana", rol: "contable", quien: "prueba" }); db.ponerClave(ana.id, "una-clave-larga");
+    const beto = db.crearUsuario({ correo: "beto@firma.cr", nombre: "Beto", rol: "contable", quien: "prueba" });
+    const rec = db.crearUsuario({ correo: "cliente@empresa.cr", nombre: "Cliente", rol: "receptor", quien: "prueba" });
+    const entrar = await fetch(url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
+    const sesion = String(entrar.headers.get("set-cookie")).split(";")[0];
+    const r = await fetch(url + `/api/usuarios/${beto.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: JSON.stringify({ base: "https://oficina.ejemplo.cr/" }) });
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.nombreArchivo, "oficina-hacienda.json");
+    assert.deepEqual(Object.keys(j.archivo).sort(), ["quien", "token", "url"]);
+    assert.equal(j.archivo.url, "https://oficina.ejemplo.cr"); assert.equal(j.archivo.quien, "plugin (Beto)"); assert.match(j.archivo.token, /^ofi_/);
+    // el token es de Beto: entra a su nombre y aparece en su lista con quién lo emitió
+    const est = await (await fetch(url + "/api/estado", { headers: { ...REMOTO, Authorization: `Bearer ${j.archivo.token}` } })).json();
+    assert.equal(est.usuario.correo, "beto@firma.cr");
+    assert.match(db.tokensApi(beto.id)[0].nombre, /emitido por Ana/);
+    // no para receptores, no sin base, no con un token personal en vez de sesión
+    assert.equal((await fetch(url + `/api/usuarios/${rec.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: JSON.stringify({ base: "https://o.cr" }) })).status, 400);
+    assert.equal((await fetch(url + `/api/usuarios/${beto.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: "{}" })).status, 400);
+    assert.equal((await fetch(url + `/api/usuarios/${beto.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Authorization: `Bearer ${j.archivo.token}` }, body: JSON.stringify({ base: "https://o.cr" }) })).status, 400);
+    // la pantalla de entrada sabe que ya hay contables con contraseña (no muestra «Primera vez»)
+    const sin = await fetch(url + "/api/estado", { headers: REMOTO });
+    assert.equal(sin.status, 401); assert.equal((await sin.json()).conClaves, true);
+    const html = readFileSync(new URL("../ui/app/index.html", import.meta.url), "utf8");
+    assert.match(html, /e\.conClaves=j\.conClaves/, "la app copia conClaves de la respuesta 401");
+    assert.match(html, /conClaves!==false\?''/, "el bloque «Primera vez» solo sale cuando el servidor dice que no hay contables");
+  } finally { srv.close(); }
 });

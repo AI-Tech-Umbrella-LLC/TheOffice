@@ -62,7 +62,7 @@ cuadraron con Odoo al colón (la Oficina suma en colones, también las facturas 
 La app de Claude lanza el plugin dentro de su entorno de trabajo, cuya única salida a internet es un proxy que
 filtra por dominio (variables `https_proxy`/`HTTPS_PROXY`). El `fetch` de Node no usa esas variables, así que
 desde v0.5.1 el servidor abre un túnel `CONNECT` por el proxy cuando existe (y va directo cuando no). Si la
-organización tiene lista de dominios permitidos, el dominio de la Oficina (p. ej. `*.up.railway.app`) debe
+organización tiene lista de dominios permitidos, el dominio de la Oficina (p. ej. `oficina.aitechumbrella.com` o `*.up.railway.app`) debe
 estar en claude.ai → Admin settings → Capabilities; si no, el proxy responde 403 al CONNECT. La herramienta
 `diagnostico_conexion` muestra DNS, proxy, certificado y la respuesta de la Oficina, sin el token.
 
@@ -89,10 +89,13 @@ de cada agente resumida (alertas sin detalle, desde v0.5.2); el detalle está en
 1. **Claude in Chrome**: en Chrome, instale la extensión desde claude.ai/chrome y entre con su cuenta de Claude. Al
    abrir TRIBU-CR por primera vez con el plugin, la extensión pide permiso para ese sitio: Permitir.
 2. **Node.js** 20 o más nuevo en esa computadora (nodejs.org).
-3. **Dónde está la Oficina**: variables de entorno de la cuenta `OFICINA_URL` (la dirección de la Oficina, con
-   `/t/<inquilino>` si hay varios), `OFICINA_TOKEN` (su token personal, creado en la Oficina → Hacienda → «Token para el plugin») y `OFICINA_QUIEN` (su nombre, p. ej.
-   «plugin (Victor)»); o, si la app de Claude no le pasa las variables al plugin, un archivo `oficina-hacienda.json`
-   en su carpeta personal (`C:\Users\<usuario>\` o `~`): `{ "url": "…", "token": "…", "quien": "…" }`.
+3. **Dónde está la Oficina**: un archivo `oficina-hacienda.json` en su carpeta personal (`C:\Users\<usuario>\` o
+   `~`) con `{ "url": "…", "token": "…", "quien": "…" }`. No hay que escribirlo a mano: la Oficina lo descarga ya
+   armado, con un token personal suyo, desde Hacienda → «Token para el plugin» → «Descargar oficina-hacienda.json»;
+   o se lo emite el contable desde Usuarios → «Archivo del plugin» y se lo entrega por un canal privado (el archivo
+   lleva el token; quien lo recibe lo ve en su lista de tokens y lo puede revocar). También sirven las variables de
+   entorno `OFICINA_URL`, `OFICINA_TOKEN` y `OFICINA_QUIEN`. La `url` lleva `/t/<inquilino>` solo si la Oficina se
+   sirve por prefijo y no por dominio propio.
 4. **Descargar**: en la Oficina, pestaña Hacienda → «Descargar el plugin» (`oficina-hacienda.plugin`, siempre la
    versión desplegada). En la app de Claude: Customize → Plugins → Add → Upload plugin → activar → reiniciar la app.
 5. **Comprobar**: en Cowork, «revisá el estado de la Oficina». La pestaña Hacienda muestra el chip del plugin en

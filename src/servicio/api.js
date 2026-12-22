@@ -543,6 +543,21 @@ export function crearApi(opciones) {
     if (ctx.usuario.rol !== "contable") return error(403, "Solo los contables usan el plugin.");
     try { return ctx.db.crearTokenApi(ctx.usuario.id, cuerpo.nombre, quien); } catch (e) { return error(400, e.message); }
   });
+  // Archivo del plugin para OTRA persona: un contable con sesión emite un token personal a nombre de un contable
+  // activo y recibe el oficina-hacienda.json ya armado (url, token, quien) para entregárselo. El token es de esa
+  // persona (ella lo ve en su lista y lo puede revocar); queda auditado quién lo emitió.
+  ruta("POST", "/api/usuarios/:id/plugin", (q, p, cuerpo, quien, ctx) => {
+    if (soloSesion(ctx)) return soloSesion(ctx);
+    if (ctx.usuario.rol !== "contable") return error(403, "Solo un contable emite archivos del plugin.");
+    const u = ctx.db.usuario(Number(p.id));
+    if (!u || !u.activo) return error(404, "No existe ese usuario o está inactivo.");
+    if (u.rol !== "contable") return error(400, "El plugin es para contables; los receptores no declaran.");
+    const base = String(cuerpo.base || "").replace(/\/+$/, "");
+    if (!/^https?:\/\//.test(base)) return error(400, "Falta la dirección de la Oficina (base).");
+    const emitido = `plugin de ${u.nombre || u.correo} (emitido por ${ctx.usuario.nombre || ctx.usuario.correo})`;
+    let t; try { t = ctx.db.crearTokenApi(u.id, emitido, quien); } catch (e) { return error(400, e.message); }
+    return { archivo: { url: base + (ctx.prefijo || ""), token: t.token, quien: `plugin (${u.nombre || u.correo})` }, nombreArchivo: "oficina-hacienda.json", tokenId: t.id, para: { id: u.id, correo: u.correo, nombre: u.nombre } };
+  });
   ruta("POST", "/api/acceso/tokens/:id/revocar", (q, p, cuerpo, quien, ctx) => {
     if (soloSesion(ctx)) return soloSesion(ctx);
     try { ctx.db.revocarTokenApi(Number(p.id), ctx.usuario.id, quien); return { ok: true }; } catch (e) { return error(404, e.message); }
