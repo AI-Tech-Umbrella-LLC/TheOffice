@@ -2,7 +2,8 @@
 // partir del paquete (todas las cifras salen de la hoja «Base maestra» por fórmula: una sola fuente) y expone lo
 // que la pantalla y la API necesitan. El paquete lo arma el agente (src/agents/eeff.js) con src/lib/eeff.js.
 import { crearXLSX, hojaRef, ref, col } from "../lib/xlsx.js";
-import { RUBROS, RUBRO_POR_ID, fechaDDMMMMYYYY, fechaLarga } from "../lib/eeff.js";
+import { RUBROS, RUBRO_POR_ID, fechaDDMMMMYYYY, fechaLarga, prepararPaquete, periodosDe } from "../lib/eeff.js";
+import { leerCSV, leerMonto } from "../lib/diferidos.js";
 
 const BASE = "Base maestra";
 const B = hojaRef(BASE);
@@ -12,7 +13,7 @@ const SUMIF = (rubro, columna) => `SUMIF(${B}!$${C.rubro}:$${C.rubro},"${rubro}"
 const M = { actual: C.montoActual, anterior: C.montoAnterior, inicio: C.montoInicio };
 
 // --- Ficha EEFF por cliente (lo que no sale de Odoo) ---
-const CAMPOS_FICHA = ["nombre_legal", "cedula", "actividad", "domicilio", "moneda", "capital_detalle", "contingencias", "hechos_posteriores", "fecha_autorizacion", "conciliacion_fiscal", "notas"];
+const CAMPOS_FICHA = ["nombre_legal", "cedula", "actividad", "domicilio", "moneda", "capital_detalle", "contingencias", "hechos_posteriores", "fecha_autorizacion", "conciliacion_fiscal", "firma", "notas"];
 export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
   const cia = Number(companiaId);
   if (!cia) return { error: "Falta la compañía." };
@@ -26,6 +27,19 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     limpio.rubros = v && Object.keys(v).length ? v : null;
   }
   if ("vidas_utiles" in datos) limpio.vidas_utiles = datos.vidas_utiles && typeof datos.vidas_utiles === "object" ? datos.vidas_utiles : null;
+  // préstamos: lista de { cuenta, acreedor, operacion, tasa, garantia, vencimiento, porcion_corriente, porcion_corriente_anterior, calendario }
+  // (JSON, o CSV con encabezados). ecl_tasas: { alDia, d1a30, d31a60, d61a90, d91a180, d181a365, mas365 } en %.
+  if ("prestamos" in datos) {
+    let v = datos.prestamos;
+    if (typeof v === "string" && v.trim()) { try { v = JSON.parse(v); } catch { v = prestamosDeCSV(v); if (v.error) return v; } }
+    if (v != null && !Array.isArray(v)) return { error: "prestamos: una lista de préstamos (JSON) o CSV con encabezados cuenta;acreedor;operacion;tasa;garantia;vencimiento;porcion_corriente;porcion_corriente_anterior." };
+    limpio.prestamos = v && v.length ? v.map(x => ({ cuenta: String(x.cuenta || "").trim(), acreedor: String(x.acreedor || "").trim(), operacion: String(x.operacion || "").trim(), tasa: String(x.tasa || "").trim(), garantia: String(x.garantia || "").trim(), vencimiento: String(x.vencimiento || "").trim(), porcion_corriente: x.porcion_corriente ?? null, porcion_corriente_anterior: x.porcion_corriente_anterior ?? null, calendario: String(x.calendario || "").trim() })) : null;
+  }
+  if ("ecl_tasas" in datos) {
+    const v = datos.ecl_tasas && typeof datos.ecl_tasas === "object" ? datos.ecl_tasas : null;
+    if (v) for (const [k, t] of Object.entries(v)) if (!Number.isFinite(Number(t)) || Number(t) < 0 || Number(t) > 100) return { error: `ecl_tasas: ${k} tiene que ser un porcentaje entre 0 y 100.` };
+    limpio.ecl_tasas = v;
+  }
   const f = db.guardarFichaEeff(cia, { compania: nombre, ...limpio }, quien);
   return { ok: true, ficha: f };
 }
@@ -35,7 +49,72 @@ function parsearRubros(texto) {
   for (const parte of String(texto || "").split(/[;\n]/)) { const [k, v] = parte.split("=").map(x => String(x || "").trim()); if (!k) continue; if (!v) return { error: `rubros: falta el rubro para «${k}» (código=rubro).` }; out[k] = v; }
   return out;
 }
+function prestamosDeCSV(texto) {
+  const lineas = String(texto).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lineas.length < 2) return { error: "prestamos: CSV con encabezados y al menos un préstamo." };
+  const sep = lineas[0].includes(";") ? ";" : lineas[0].includes("\t") ? "\t" : ",";
+  const cab = lineas[0].split(sep).map(x => x.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, "_"));
+  if (!cab.includes("cuenta")) return { error: "prestamos: el CSV necesita la columna «cuenta» (código de la cuenta del préstamo en Odoo)." };
+  return lineas.slice(1).map(l => { const v = l.split(sep); const o = {}; cab.forEach((k, i) => { o[k] = (v[i] || "").trim(); }); return o; });
+}
 export const rubrosDisponibles = () => RUBROS.map(r => ({ id: r.id, nombre: r.nombre, estado: r.estado, seccion: r.seccion }));
+
+// --- Carril alterno: balance de comprobación en CSV para clientes que no están en Odoo (QuickBooks, Excel) ---
+// Columnas: codigo; nombre; tipo (tipo de cuenta de Odoo o su alias en español); saldo_corte; saldo_comparativo;
+// saldo_inicio (saldo deudor +, acreedor −, a cada corte); opcionales debitos; creditos; debitos_anterior; creditos_anterior.
+// Las cuentas de resultados vienen como las da el sistema de origen: «por_periodo» (lo normal: el saldo a cada corte es
+// el acumulado del año y se cierra al inicio de cada año) o «acumulados» (nunca se cierran, como Odoo).
+const TIPOS_ALIAS = [
+  [/^(asset_cash|efectivo|caja|bancos?|caja y bancos)$/, "asset_cash"], [/^(asset_receivable|cxc|clientes|cuentas por cobrar|por cobrar)$/, "asset_receivable"],
+  [/^(asset_prepayments|anticipos?|pagados? por anticipado|prepagados?)$/, "asset_prepayments"], [/^(asset_current|activo corriente|activo circulante|inventarios?)$/, "asset_current"],
+  [/^(asset_fixed|activo fijo|ppe|propiedad,? planta y equipo|depreciaci[oó]n acumulada)$/, "asset_fixed"], [/^(asset_non_current|activo no corriente|otros activos|inversiones|intangibles?)$/, "asset_non_current"],
+  [/^(liability_payable|cxp|proveedores|cuentas por pagar|por pagar)$/, "liability_payable"], [/^(liability_credit_card|tarjetas? de cr[eé]dito)$/, "liability_credit_card"],
+  [/^(liability_current|pasivo corriente|pasivo circulante|impuestos por pagar|pr[eé]stamos? corto plazo)$/, "liability_current"], [/^(liability_non_current|pasivo no corriente|pasivo largo plazo|largo plazo|pr[eé]stamos? largo plazo)$/, "liability_non_current"],
+  [/^(equity_unaffected|resultados acumulados|utilidades acumuladas|utilidades retenidas|p[eé]rdidas acumuladas)$/, "equity_unaffected"], [/^(equity|patrimonio|capital|capital social|reservas?|super[aá]vit)$/, "equity"],
+  [/^(income|ingresos?|ventas)$/, "income"], [/^(income_other|otros ingresos|ingresos financieros)$/, "income_other"],
+  [/^(expense_direct_cost|costos?|costo de ventas)$/, "expense_direct_cost"], [/^(expense_depreciation|depreciaci[oó]n|depreciaciones|amortizaci[oó]n)$/, "expense_depreciation"], [/^(expense|gastos?|gastos operativos|gastos financieros)$/, "expense"]
+];
+export const tipoDeAlias = t => { const k = String(t || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); for (const [re, tipo] of TIPOS_ALIAS) if (re.test(k)) return tipo; return null; };
+
+export function importarBalance({ db, texto, compania, corte, comparativo = null, resultados = "por_periodo", quien, probar = false }) {
+  const filas = leerCSV(texto);
+  if (!filas.length) return { error: "El archivo está vacío o no tiene encabezados." };
+  const nombre = String(compania || "").trim();
+  if (!nombre) return { error: "Falta el nombre de la compañía." };
+  let periodos; try { periodos = periodosDe(corte, comparativo); } catch (e) { return { error: e.message }; }
+  const errores = [], cuentas = [], saldos = { corte: new Map(), comparativo: new Map(), inicioComparativo: new Map() }, movimientos = { actual: new Map(), anterior: new Map() };
+  const num = (v, def = 0) => { if (v == null || String(v).trim() === "") return def; const n = leerMonto(v); return Number.isFinite(n) ? n : NaN; };
+  filas.forEach((f, i) => {
+    const codigo = String(f.codigo || f.cuenta || "").trim(), nom = String(f.nombre || f.descripcion || "").trim();
+    const tipo = tipoDeAlias(f.tipo || f.tipo_de_cuenta || f.account_type);
+    if (!codigo && !nom) return;
+    if (!tipo) { errores.push(`Fila ${f._fila}: tipo «${f.tipo || ""}» no reconocido (use el tipo de Odoo o un alias: efectivo, clientes, inventarios, activo fijo, proveedores, pasivo corriente, largo plazo, patrimonio, resultados acumulados, ingresos, costo, gasto, depreciación…).`); return; }
+    const sC = num(f.saldo_corte ?? f.saldo), sB = num(f.saldo_comparativo), sI = num(f.saldo_inicio);
+    if ([sC, sB, sI].some(Number.isNaN)) { errores.push(`Fila ${f._fila}: saldo no numérico.`); return; }
+    const id = i + 1;
+    cuentas.push({ id, codigo, nombre: nom || codigo, tipo });
+    saldos.corte.set(id, sC); saldos.comparativo.set(id, sB); saldos.inicioComparativo.set(id, sI);
+    const esRes = /^(income|expense)/.test(tipo);
+    const mov = (deb, cred, sIni, sFin) => {
+      // cierre implícito al inicio del año (cuentas de resultados «por periodo»): la cuenta vuelve a cero antes de moverse
+      const cierreDeb = esRes && resultados !== "acumulados" && sIni < 0 ? -sIni : 0, cierreCred = esRes && resultados !== "acumulados" && sIni > 0 ? sIni : 0;
+      let d = num(deb, NaN), c = num(cred, NaN);
+      if (Number.isNaN(d) || Number.isNaN(c)) { const neto = sFin - sIni; d = Math.max(neto, 0); c = Math.max(-neto, 0); }   // la variación del saldo ya trae el cierre
+      else { d += cierreDeb; c += cierreCred; }                                                                              // movimientos del periodo + el cierre
+      return { debit: d, credit: c, trasladoDebit: cierreDeb, trasladoCredit: cierreCred };
+    };
+    movimientos.actual.set(id, mov(f.debitos, f.creditos, sB, sC));
+    movimientos.anterior.set(id, mov(f.debitos_anterior, f.creditos_anterior, sI, sB));
+  });
+  if (!cuentas.length) return { error: "Ninguna fila válida.", errores };
+  if (probar) return { ok: true, probar: true, cuentas: cuentas.length, errores, periodos, sumaCorte: Math.round(cuentas.reduce((t, c) => t + saldos.corte.get(c.id), 0)), sumaComparativo: Math.round(cuentas.reduce((t, c) => t + saldos.comparativo.get(c.id), 0)), vista: cuentas.slice(0, 50).map(c => ({ ...c, saldoCorte: saldos.corte.get(c.id), saldoComparativo: saldos.comparativo.get(c.id) })) };
+  const companiaId = db.clienteExternoEeff(nombre, quien);
+  const ficha = db.fichaEeff(companiaId);
+  const paquete = prepararPaquete({ compania: nombre, companiaId, corte: periodos.corte, comparativo: periodos.comparativo, cuentas, saldos, movimientos, ficha: ficha ? { ...ficha.datos, compania: ficha.compania } : null });
+  paquete.fuente = "balance";
+  const id = db.guardarEeff({ corridaId: null, paquete, quien });
+  return { ok: true, id, companiaId, cuentas: cuentas.length, errores, eeff: resumen(db.eeff(id)) };
+}
 
 // --- Resumen para la lista ---
 export function resumen(p) {
@@ -205,13 +284,21 @@ export function armarLibro(paq) {
       for (const [k, nombre] of [["inicial", "Saldo inicial"], ["adiciones", "Adiciones"], ["revaluaciones", "Revaluaciones"], ["bajas", "Bajas"], ["depreciacion", "Depreciación del período"], ["final", "Saldo final"]]) notF.push(["", nombre, { v: pa[k], estilo: k === "final" ? "total" : "monto" }, { v: pb[k], estilo: k === "final" ? "total" : "monto" }]);
     }
     if (nt.antiguedad) {
-      notF.push([{ v: "Antigüedad de saldos", estilo: "sub" }]);
-      notF.push(["", "Tramo", "Saldo", "Documentos"].map(v => ({ v, estilo: "encabezado" })));
-      for (const t of nt.antiguedad.tramos) notF.push(["", t.tramo, { v: t.monto, estilo: "monto" }, { v: t.documentos, estilo: "monto" }]);
-      notF.push([{ v: nt.antiguedad.nota, estilo: "sub" }]);
+      notF.push([{ v: "Antigüedad de saldos y pérdida crediticia esperada (matriz de provisión)", estilo: "sub" }]);
+      notF.push(["", "Tramo", "Saldo", "Documentos", "Tasa de pérdida", "Pérdida esperada"].map(v => ({ v, estilo: "encabezado" })));
+      const ini = notF.length + 1;
+      for (const t of nt.antiguedad.tramos) { const r = notF.length + 1; notF.push(["", t.tramo, { v: t.monto, estilo: "monto" }, { v: t.documentos, estilo: "monto" }, { v: t.tasa / 100, estilo: "pct" }, { f: `ROUND(C${r}*E${r},0)`, v: t.perdida, estilo: "monto" }]); }
+      const fin = notF.length;
+      notF.push(["", { v: "Total", estilo: "negrita" }, { f: `SUM(C${ini}:C${fin})`, v: nt.antiguedad.total, estilo: "total" }, { f: `SUM(D${ini}:D${fin})`, v: nt.antiguedad.tramos.reduce((s, t) => s + t.documentos, 0), estilo: "total" }, "", { f: `SUM(F${ini}:F${fin})`, v: nt.antiguedad.ecl.total, estilo: "total" }]);
+      notF.push([{ v: nt.antiguedad.nota, estilo: "texto" }]);
+    }
+    if (nt.prestamos) {
+      notF.push([{ v: "Detalle de las obligaciones (ficha del cliente)", estilo: "sub" }]);
+      notF.push(["Cuenta", "Acreedor / operación", "Tasa", "Garantía", "Vencimiento", "Porción corriente", "Calendario de pagos"].map(v => ({ v, estilo: "encabezado" })));
+      for (const pr of nt.prestamos) notF.push([pr.cuenta, `${pr.acreedor}${pr.operacion ? " · " + pr.operacion : ""}`, pr.tasa, pr.garantia, pr.vencimiento, { v: pr.porcionCorriente, estilo: "monto" }, pr.calendario]);
     }
   }
-  const hojaNotas = { nombre: "Notas", columnas: [12, 70, 18, 18], filas: notF };
+  const hojaNotas = { nombre: "Notas", columnas: [12, 70, 18, 18, 16, 18, 30], filas: notF };
 
   // Conciliaciones (PPE, préstamos, patrimonio, efectivo), con fórmulas donde la base lo permite
   const conF = [[{ v: entidad, estilo: "titulo" }], [{ v: "Conciliaciones", estilo: "negrita" }], []];
@@ -325,6 +412,10 @@ export function armarLibro(paq) {
     [], [{ v: "Metodología", estilo: "negrita" }], [{ v: "Base maestra única (hoja «Base maestra», saldos y movimientos por cuenta desde la contabilidad en Odoo); estados y notas alimentados solo por fórmula desde esa hoja; controles 1–10 con diferencia permitida ₡0; redondeo a colones enteros con el residuo en la cuenta de menor materialidad. Preparado por la Oficina (TheOffice).", estilo: "texto" }]];
   const hojaRes = { nombre: "Resumen Ejecutivo", columnas: [48, 24, 24], filas: resF };
 
-  return crearXLSX([hojaRes, hojaESF, hojaERI, hojaECP, hojaEFE, hojaNotas, hojaCon, hojaChk, hojaVal, hojaBase], { titulo: `Estados financieros NIIF ${entidad} ${colA}` });
+  // Portada (regla de la firma desde el 26/10/2026: Grupo SIMA). Sin imagen por ahora: el escritor no incrusta logos.
+  const portada = { nombre: "Portada", sinCuadricula: true, columnas: [6, 70], filas: [[], [], [], ["", { v: entidad, estilo: "titulo" }], ["", { v: f.cedula ? `Cédula jurídica ${f.cedula}` : "", estilo: "sub" }], [],
+    ["", { v: "Estados financieros bajo Normas Internacionales de Información Financiera", estilo: "negrita" }], ["", `Al ${fechaLarga(colA)}`], ["", `(con cifras comparativas al ${fechaLarga(colB)})`], ["", "Expresados en colones costarricenses"], [], [], [],
+    ["", { v: f.firma || "Grupo SIMA", estilo: "negrita" }], ["", "Tel. 4001-8640 · info@sima.uno · www.sima.uno"], ["", { v: `Preparado con la Oficina (TheOffice) el ${fechaLarga(new Date().toISOString().slice(0, 7))}`, estilo: "sub" }]] };
+  return crearXLSX([portada, hojaRes, hojaESF, hojaERI, hojaECP, hojaEFE, hojaNotas, hojaCon, hojaChk, hojaVal, hojaBase], { titulo: `Estados financieros NIIF ${entidad} ${colA}` });
 }
 export const nombreArchivo = p => `EEFF_NIIF_${String(p.compania || "").replace(/[^\p{L}\p{N}]+/gu, "_").slice(0, 40)}_${p.corte}.xlsx`;

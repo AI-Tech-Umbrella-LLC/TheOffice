@@ -34,16 +34,39 @@ defecto en un rubro genérico salen marcadas **confirmar**. Los rubros válidos 
 
 ## El libro Excel (`src/servicio/eeff.js` `armarLibro`, escritor propio `src/lib/xlsx.js`)
 
-Hojas: Resumen Ejecutivo, ESF, ERI, ECP, EFE, Notas (una sola hoja), Conciliaciones, Checklist, Validaciones y Base
-maestra. Los estados toman cada cifra con `SUMIF` sobre la columna de rubro de la base maestra; las notas referencian
-la fila de cada cuenta; las conciliaciones y validaciones son fórmulas sobre las celdas de los estados; el checklist
-cuenta los ERROR de Validaciones. Verificado con LibreOffice: 418 fórmulas recalculadas, 0 diferencias contra los
-valores guardados en caché. Montos sin decimales (`#,##0;(#,##0);"-"`), fechas «DD mes AAAA».
+Hojas: Portada (Grupo SIMA · 4001-8640 · info@sima.uno; la firma sale de la ficha), Resumen Ejecutivo, ESF, ERI, ECP,
+EFE, Notas (una sola hoja), Conciliaciones, Checklist, Validaciones y Base maestra. Los estados toman cada cifra con
+`SUMIF` sobre la columna de rubro de la base maestra; las notas referencian la fila de cada cuenta; las conciliaciones
+y validaciones son fórmulas sobre las celdas de los estados; el checklist cuenta los ERROR de Validaciones. Verificado
+con LibreOffice: 437 fórmulas recalculadas, 0 diferencias contra los valores guardados en caché. Montos sin decimales
+(`#,##0;(#,##0);"-"`), fechas «DD mes AAAA».
+
+## Segunda vuelta (22-dic)
+
+- **Antigüedad de CxC y pérdida crediticia esperada (NIIF 9 §5.5.15).** El agente lee las facturas de cliente abiertas
+  (`account.move` out_invoice/out_refund con saldo) y arma los tramos por días vencidos al corte (al día, 1–30, 31–60,
+  61–90, 91–180, 181–365, >365). Las tasas salen de `ecl_tasas` en la ficha; si no hay, aplican las de la firma
+  (0,5 / 1 / 3 / 10 / 25 / 50 / 100 %) y la nota lo dice. La nota de CxC compara la pérdida esperada con la estimación
+  registrada (rubro `estimacionIncobrables`, cuentas con «incobrable», «estimación», «deterioro», «dudoso» en el nombre)
+  y propone el ajuste; nada se contabiliza. Tabla con fórmulas en la hoja Notas.
+- **Porción corriente de préstamos (NIC 1 §69).** La ficha lleva `prestamos` (JSON o CSV `cuenta;acreedor;operacion;
+  tasa;garantia;vencimiento;porcion_corriente;porcion_corriente_anterior`). Con la porción corriente, la base maestra
+  recibe dos filas derivadas por préstamo: resta en `obligacionesNoCorrientes` y suma en `porcionCorrienteLP`
+  (pasivo corriente); la cuenta se busca por código o nombre y si no aparece, o la porción supera el saldo, queda
+  observación. La nota de préstamos lista acreedor, operación, tasa, garantía y vencimiento.
+- **Carril alterno: balance de comprobación en CSV** (`importarBalance`, `POST /api/eeff/importar`, sección al pie de
+  la pestaña). Para clientes fuera de Odoo (QuickBooks, Excel). Columnas `codigo; nombre; tipo; saldo_corte;
+  saldo_comparativo; saldo_inicio` (deudor +, acreedor −), opcionales `debitos; creditos; debitos_anterior;
+  creditos_anterior`. `tipo` acepta el tipo de Odoo o un alias en español (`tipoDeAlias`). Las cuentas de resultados
+  pueden venir «por periodo» (acumulado del año a cada corte; la Oficina reconstruye el cierre implícito al inicio de
+  cada año como traslado) o «acumulados» (nunca cerradas). «Revisar» muestra las cuentas y las sumas (tienen que dar
+  cero) sin guardar nada. La compañía queda como cliente externo de EEFF (id propio ≥ 950000 en `fichas_eeff`, sin tocar
+  las fichas de IVA, así Hacienda no le prepara declaraciones). El paquete, los controles y el libro son los mismos que
+  desde Odoo; la prueba lo verifica con la misma contabilidad de juguete entregada como balance de QuickBooks.
 
 ## Pendiente para versiones siguientes
 
-- Antigüedad de cuentas por cobrar y matriz de pérdida crediticia esperada desde `account.move` (hoy queda como texto por completar).
-- Porción corriente de los préstamos a largo plazo (NIC 1) con tablas de pago (ficha o archivo).
-- Portada con la imagen de Grupo SIMA (hoy el libro no lleva imagen; se puede agregar al escritor xlsx).
+- Imagen (logo) en la portada: el escritor xlsx aún no incrusta imágenes.
 - Flujo de efectivo con intereses e impuesto pagados por separado (NIC 7 §31–35) cuando se tengan las cuentas identificadas.
-- Carril alterno (clientes fuera de Odoo): balance de comprobación subido en CSV como insumo de la base maestra.
+- Calendario de pagos por préstamo (hoy la porción corriente se da como monto en la ficha).
+- Importar balance desde `.xlsx` directamente (hoy CSV; Excel exporta CSV con «Guardar como»).

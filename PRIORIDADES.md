@@ -18,7 +18,12 @@
   financieros NIIF» dentro de la Oficina: base maestra única desde Odoo, ESF/ERI/ECP/EFE comparativos, notas por rubro con la
   norma, diez controles en ₡0, redondeo controlado, checklist, ficha EEFF por cliente y libro Excel con fórmulas a la base
   maestra (verificado con LibreOffice). Pestaña «Estados NIIF»; agente `eeff --empresa --corte --comparativo`. 166 pruebas.
-  Queda para después: antigüedad de CxC y ECL, porción corriente de préstamos, portada Grupo SIMA (ver `docs/eeff-niif.md`).
+  *En `main` (PR #24).*
+- **EEFF, segunda vuelta** (rama `feat/eeff-niif-2`): antigüedad de CxC y pérdida esperada desde las facturas de Odoo
+  (tasas de la ficha o de la firma) con la nota que compara contra la estimación registrada; porción corriente de
+  préstamos desde la ficha (filas derivadas en la base maestra, nota NIC 1 §69); portada Grupo SIMA en el libro; carril
+  alterno con balance de comprobación en CSV para clientes fuera de Odoo (QuickBooks/Excel), mismos controles y mismo
+  libro. 168 pruebas; 437 fórmulas verificadas con LibreOffice. Detalle en `docs/eeff-niif.md`.
 
 ## Estado anterior (18-dic-2026)
 
