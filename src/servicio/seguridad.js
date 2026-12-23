@@ -58,12 +58,13 @@ export const esJSON = req => /^application\/json\b/i.test(String(req.headers["co
 export const RUTAS_CON_SESION = [/^\/api\/ambientes$/, /^\/api\/asientos\/[^/]+\/aplicar$/, /^\/api\/cambios\/[^/]+\/aplicar$/, /^\/api\/propuestas\/aplicar$/, /^\/api\/correos\/enviar$/, /^\/api\/autonomia\/otorgar$/, /^\/api\/hacienda\/[^/]+\/(aprobar|presentada|rectificar|autorizar)$/];
 
 // Avisos al arrancar: lo que conviene corregir antes de exponer el servicio.
-export function avisosDeArranque(cfg) {
+// conUsuarios: la base ya tiene contables con contraseña (entonces lo remoto entra con ellos y el token sobra).
+export function avisosDeArranque(cfg, { conUsuarios = false } = {}) {
   const si = k => String(cfg[k] || "").toLowerCase() === "si";
   const escribe = ["PERMITIR_ESCRITURA", "PERMITIR_ESCRITURA_ASIENTOS", "PERMITIR_ESCRITURA_CUENTAS"].filter(si);
   const out = [];
-  if (!cfg.SERVICIO_TOKEN) out.push("Sin SERVICIO_TOKEN: el acceso remoto (túnel, otra máquina) está bloqueado; la app solo funciona en esta PC.");
-  else if (String(cfg.SERVICIO_TOKEN).length < 24) out.push("SERVICIO_TOKEN tiene menos de 24 caracteres: use uno largo y al azar.");
+  if (!cfg.SERVICIO_TOKEN && !conUsuarios) out.push("Sin SERVICIO_TOKEN ni contables con contraseña: el acceso remoto (túnel, otra máquina) está bloqueado; la app solo funciona en esta PC.");
+  else if (cfg.SERVICIO_TOKEN && String(cfg.SERVICIO_TOKEN).length < 24) out.push("SERVICIO_TOKEN tiene menos de 24 caracteres: use uno largo y al azar.");
   if (escribe.length && /^admin$/i.test(String(cfg.ODOO_USER || ""))) out.push(`Escritura habilitada (${escribe.join(", ")}) con el usuario admin de Odoo: use un usuario de servicio con permisos solo de contabilidad.`);
   if (si("ESCRITURA_SIN_SESION")) out.push("ESCRITURA_SIN_SESION=si: desde afuera se puede escribir en Odoo solo con el token, sin nombre verificado.");
   return out;

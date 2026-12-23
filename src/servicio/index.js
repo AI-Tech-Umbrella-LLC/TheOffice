@@ -54,7 +54,7 @@ function agregarAmbiente(inq) {
 }
 const api = crearApi({ contextos, raizProyecto: RAIZ, log, agregarAmbiente });
 import("./seguridad.js").then(({ avisosDeArranque }) => {
-  for (const x of contextos) for (const a of avisosDeArranque(x.cfg)) console.log(`  ⚠ ${x.inquilino.id}: ${a}`);
+  for (const x of contextos) for (const a of avisosDeArranque(x.cfg, { conUsuarios: x.db.hayContableConClave() })) console.log(`  ⚠ ${x.inquilino.id}: ${a}`);
 });
 
 const puerto = Number(cfg.PUERTO || 4180);

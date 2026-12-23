@@ -54,8 +54,9 @@ con LibreOffice: 437 fórmulas recalculadas, 0 diferencias contra los valores gu
   recibe dos filas derivadas por préstamo: resta en `obligacionesNoCorrientes` y suma en `porcionCorrienteLP`
   (pasivo corriente); la cuenta se busca por código o nombre y si no aparece, o la porción supera el saldo, queda
   observación. La nota de préstamos lista acreedor, operación, tasa, garantía y vencimiento.
-- **Carril alterno: balance de comprobación en CSV** (`importarBalance`, `POST /api/eeff/importar`, sección al pie de
-  la pestaña). Para clientes fuera de Odoo (QuickBooks, Excel). Columnas `codigo; nombre; tipo; saldo_corte;
+- **Carril alterno: balance de comprobación en CSV o .xlsx** (`importarBalance`, `POST /api/eeff/importar`, sección al pie de
+  la pestaña). Para clientes fuera de Odoo (QuickBooks, Excel). En un .xlsx la fila de encabezados puede estar en
+  cualquier posición (se busca la que tenga «código» o «cuenta»); acentos y mayúsculas dan igual. Columnas `codigo; nombre; tipo; saldo_corte;
   saldo_comparativo; saldo_inicio` (deudor +, acreedor −), opcionales `debitos; creditos; debitos_anterior;
   creditos_anterior`. `tipo` acepta el tipo de Odoo o un alias en español (`tipoDeAlias`). Las cuentas de resultados
   pueden venir «por periodo» (acumulado del año a cada corte; la Oficina reconstruye el cierre implícito al inicio de
@@ -76,4 +77,3 @@ quedaron los estados NIIF» → `hallazgos` con `agente: eeff` (totales, alertas
 - Imagen (logo) en la portada: el escritor xlsx aún no incrusta imágenes.
 - Flujo de efectivo con intereses e impuesto pagados por separado (NIC 7 §31–35) cuando se tengan las cuentas identificadas.
 - Calendario de pagos por préstamo (hoy la porción corriente se da como monto en la ficha).
-- Importar balance desde `.xlsx` directamente (hoy CSV; Excel exporta CSV con «Guardar como»).

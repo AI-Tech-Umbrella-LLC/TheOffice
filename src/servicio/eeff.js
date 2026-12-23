@@ -4,6 +4,7 @@
 import { crearXLSX, hojaRef, ref, col } from "../lib/xlsx.js";
 import { RUBROS, RUBRO_POR_ID, fechaDDMMMMYYYY, fechaLarga, prepararPaquete, periodosDe } from "../lib/eeff.js";
 import { leerCSV, leerMonto } from "../lib/diferidos.js";
+import { filasDeArchivo } from "../lib/archivos.js";
 
 const BASE = "Base maestra";
 const B = hojaRef(BASE);
@@ -76,8 +77,19 @@ const TIPOS_ALIAS = [
 ];
 export const tipoDeAlias = t => { const k = String(t || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); for (const [re, tipo] of TIPOS_ALIAS) if (re.test(k)) return tipo; return null; };
 
-export function importarBalance({ db, texto, compania, corte, comparativo = null, resultados = "por_periodo", quien, probar = false }) {
-  const filas = leerCSV(texto);
+// Filas de un archivo (xlsx o csv en base64) a objetos por encabezado, como los da leerCSV.
+function filasDeLibro(archivo) {
+  const { filas } = filasDeArchivo(archivo);
+  const limpia = v => String(v ?? "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const i0 = filas.findIndex(f => (f || []).some(c => /^(codigo|cuenta|code)$/.test(limpia(c))));
+  if (i0 < 0) throw new Error("No encontré la fila de encabezados (necesita al menos «codigo» o «cuenta»).");
+  const enc = filas[i0].map(limpia);
+  return filas.slice(i0 + 1).map((f, i) => { const o = { _fila: i0 + i + 2 }; enc.forEach((k, j) => { if (k) o[k] = f[j] ?? ""; }); return o; }).filter(o => Object.keys(o).length > 1);
+}
+
+export function importarBalance({ db, texto, archivo = null, compania, corte, comparativo = null, resultados = "por_periodo", quien, probar = false }) {
+  let filas;
+  try { filas = archivo && archivo.base64 ? filasDeLibro(archivo) : leerCSV(texto); } catch (e) { return { error: e.message }; }
   if (!filas.length) return { error: "El archivo está vacío o no tiene encabezados." };
   const nombre = String(compania || "").trim();
   if (!nombre) return { error: "Falta el nombre de la compañía." };
