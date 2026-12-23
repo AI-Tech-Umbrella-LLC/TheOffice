@@ -37,7 +37,14 @@
   no sale cuando hay contables con contraseña (era falso en producción). 171 pruebas. *En `main` (PR #28).*
 - **EFE NIC 7 §31–35** (rama `feat/efe-nic7-intereses-impuesto`): intereses pagados e impuesto a las ganancias pagado
   como líneas propias (gasto − acumulado por pagar), subtotal «efectivo generado por las operaciones»; rubros nuevos
-  `interesesPorPagar`, `impuestoRentaPorPagar` e `intereses` (ERI). 172 pruebas; Excel verificado con LibreOffice.
+  `interesesPorPagar`, `impuestoRentaPorPagar` e `intereses` (ERI). 172 pruebas; Excel verificado con LibreOffice. *En `main` (PR #29).*
+- **Directorio central y acceso por ambiente** (pedido de David, 22-dic; rama `feat/directorio-multitenant`): una
+  cuenta por persona (`inquilinos/directorio.db`) con membresías por ambiente y rol; rol **administrador** (crea
+  ambientes, da/quita acceso, entra a todos); sesión única para todos los ambientes; el selector y el cambio de
+  ambiente respetan el acceso («Sin acceso» con los suyos si llega por URL); un token del plugin vale en todos los
+  ambientes de su dueño; al crear un ambiente entran administradores y contables. Migración automática una sola vez
+  desde la tabla `usuarios` de cada ambiente (contraseñas y tokens conservados; los contables con contraseña de hoy
+  quedan administradores). 173 pruebas; smoke test de la UI con Playwright.
 
 ## Estado anterior (18-dic-2026)
 

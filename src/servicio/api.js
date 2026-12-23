@@ -23,6 +23,7 @@ import * as asientos from "./asientos.js";
 import { saludOdoo } from "./salud.js";
 import { conexiones } from "./conexiones.js";
 import { esRemota, ipDe, Limitador, cabeceras, origenAjeno, esJSON, RUTAS_CON_SESION } from "./seguridad.js";
+import { Directorio } from "./directorio.js";
 import * as cambios from "./cambios.js";
 import * as diferidosSrv from "./diferidos.js";
 import * as extractosSrv from "./extractos.js";
@@ -38,7 +39,10 @@ import { canonizarCorreo, dominiosEquivalentes } from "../lib/correo.js";
 // Un contexto por inquilino: { inquilino, db, corridas, programador, director, cfg, raiz }.
 // Por compatibilidad también se acepta un solo contexto suelto (un inquilino "iasima").
 export function crearApi(opciones) {
-  const { contextos, raizProyecto, log = () => {}, agregarAmbiente = null } = normalizar(opciones);
+  const { contextos, raizProyecto, log = () => {}, agregarAmbiente = null, directorio: dirDado = null } = normalizar(opciones);
+  // El directorio central de personas (cuentas, contraseñas, tokens, membresías por ambiente). En las pruebas,
+  // si no viene uno, se usa uno en memoria.
+  const directorio = dirDado || new Directorio(":memory:");
   // La lista viva: un ambiente agregado desde la app entra sin reiniciar.
   const inquilinos = () => contextos.map(c => c.inquilino);
   const rutas = [];
@@ -54,7 +58,7 @@ export function crearApi(opciones) {
   // --- estado general
   ruta("GET", "/api/estado", (q, p, c, quien, ctx) => esReceptor(ctx) ? estadoReceptor(ctx) : ({
     ahora: new Date().toISOString(),
-    usuario: ctx.usuario ? { correo: ctx.usuario.correo, nombre: ctx.usuario.nombre, rol: ctx.usuario.rol, claveTemporal: Boolean(ctx.usuario.clave_temporal) } : { rol: "contable", porToken: true },
+    usuario: ctx.usuario ? { id: ctx.usuario.id, correo: ctx.usuario.correo, nombre: ctx.usuario.nombre, rol: ctx.usuario.rol, administrador: Boolean(ctx.usuario.administrador), claveTemporal: Boolean(ctx.usuario.clave_temporal), ambientes: directorio.ambientesDe(ctx.usuario, inquilinos().map(i => i.id)) } : { rol: "contable", porToken: true },
     inquilino: marcaDe(ctx.inquilino), prefijo: ctx.prefijo || "", inquilinos: inquilinos().length,
     odoo: ctx.cfg.ODOO_SIMULADO ? { simulado: ctx.cfg.ODOO_SIMULADO } : { url: ctx.cfg.ODOO_URL, db: ctx.cfg.ODOO_DB },
     escrituraPermitida: String(ctx.cfg.PERMITIR_ESCRITURA || "").toLowerCase() === "si",
@@ -514,67 +518,106 @@ export function crearApi(opciones) {
     return todas.filter(x => mias.has(x.id));
   }, AMBOS);
 
-  // --- usuarios (solo contable): alta, baja, invitación por enlace (correo si hay SMTP, y siempre copiable)
-  ruta("GET", "/api/usuarios", (q, p, c, quien, ctx) => ctx.db.usuarios());
-  // Alta: por omisión con contraseña temporal (se devuelve UNA vez; la persona la cambia al entrar). conClave:false = solo enlace.
-  // Con el token compartido y desde afuera solo se pueden dar contraseñas mientras no exista ningún contable con
-  // contraseña (el primer alta). Después, crear contables o reiniciar contraseñas pide sesión personal.
-  const soloConSesion = ctx => ctx.remota && !ctx.usuario && ctx.db.hayContableConClave();
+  // --- usuarios: el directorio central. En cada ambiente se ven las personas con acceso a ÉL (administradores
+  // incluidos); un administrador además ve todas las cuentas con sus ambientes y puede dar o quitar acceso.
+  const esAdmin = ctx => Boolean(ctx.usuario?.administrador);
+  const soloAdmin = ctx => esAdmin(ctx) ? null : error(403, "Solo un administrador puede hacer esto.");
+  ruta("GET", "/api/usuarios", (q, p, c, quien, ctx) => esAdmin(ctx) && q.todos === "si" ? directorio.todasLasCuentas() : directorio.usuariosDe(ctx.inquilino.id));
+  // Alta en este ambiente: crea la cuenta si no existe y le da acceso aquí con el rol; por omisión con contraseña
+  // temporal (se devuelve UNA vez). Con el token del servicio y desde afuera solo mientras no haya contables con
+  // contraseña (el primer alta); después, crear contables pide sesión personal.
+  const soloConSesion = ctx => ctx.remota && !ctx.usuario && directorio.hayContableConClave();
   ruta("POST", "/api/usuarios", (q, p, cuerpo, quien, ctx) => {
     const rol = cuerpo.rol || "receptor";
+    if (!["contable", "receptor"].includes(rol)) return error(400, "Rol inválido.");
     if (rol === "contable" && soloConSesion(ctx)) return error(403, "Para crear contables entre con su propio usuario y contraseña, no con el token.");
-    const u = ctx.db.crearUsuario({ correo: cuerpo.correo, nombre: cuerpo.nombre || null, rol, quien });
-    const claveTemporal = cuerpo.conClave === false ? null : ctx.db.claveTemporal(u.id, quien);
-    return { ...ctx.db.usuarios().find(x => x.id === u.id), claveTemporal };
+    const existia = directorio.cuentaPorCorreo(cuerpo.correo);
+    let u; try { u = directorio.crearCuenta({ correo: cuerpo.correo, nombre: cuerpo.nombre || null, quien }); directorio.darAcceso(u.id, ctx.inquilino.id, rol, quien); } catch (e) { return error(400, e.message); }
+    // contraseña temporal solo si la cuenta es nueva o todavía no tiene contraseña: a una persona que ya entra en otro ambiente no se le cambia
+    const claveTemporal = cuerpo.conClave === false || (existia && existia.clave_hash) ? null : directorio.claveTemporal(u.id, quien);
+    return { ...directorio.usuariosDe(ctx.inquilino.id).find(x => x.id === u.id), claveTemporal, yaExistia: Boolean(existia) };
+  });
+  // Acceso a ambientes (administrador): {ambientes: [{id, rol}]} reemplaza las membresías de la persona.
+  ruta("POST", "/api/usuarios/:id/ambientes", (q, p, cuerpo, quien, ctx) => {
+    if (soloAdmin(ctx)) return soloAdmin(ctx);
+    const u = directorio.cuenta(Number(p.id));
+    if (!u || !u.activo) return error(404, "No existe esa cuenta o está inactiva.");
+    const validos = new Set(inquilinos().map(i => i.id));
+    const deseados = (Array.isArray(cuerpo.ambientes) ? cuerpo.ambientes : []).map(a => ({ id: String(a.id || "").toLowerCase(), rol: a.rol || "contable" }));
+    if (deseados.some(a => !validos.has(a.id))) return error(400, "Uno de los ambientes no existe.");
+    try {
+      for (const m of directorio.membresias(u.id)) if (!deseados.some(a => a.id === m.inquilino)) directorio.quitarAcceso(u.id, m.inquilino, quien);
+      for (const a of deseados) directorio.darAcceso(u.id, a.id, a.rol, quien);
+    } catch (e) { return error(400, e.message); }
+    return { id: u.id, ambientes: directorio.membresias(u.id) };
+  });
+  ruta("POST", "/api/usuarios/:id/administrador", (q, p, cuerpo, quien, ctx) => {
+    if (soloAdmin(ctx)) return soloAdmin(ctx);
+    try { directorio.hacerAdministrador(Number(p.id), cuerpo.administrador !== false, quien); } catch (e) { return error(400, e.message); }
+    return { id: Number(p.id), administrador: cuerpo.administrador !== false };
   });
   // Reiniciar la contraseña de alguien: nueva temporal, se devuelve una vez, sus sesiones se cierran.
   ruta("POST", "/api/usuarios/:id/clave", (q, p, cuerpo, quien, ctx) => {
-    const u = ctx.db.usuario(Number(p.id));
+    const u = directorio.cuenta(Number(p.id));
     if (!u || !u.activo) return error(404, "No existe ese usuario o está inactivo.");
     if (soloConSesion(ctx)) return error(403, "Para reiniciar contraseñas entre con su propio usuario y contraseña, no con el token.");
-    return { id: u.id, correo: u.correo, claveTemporal: ctx.db.claveTemporal(u.id, quien) };
+    if (u.administrador && !esAdmin(ctx)) return error(403, "La contraseña de un administrador la reinicia otro administrador.");
+    return { id: u.id, correo: u.correo, claveTemporal: directorio.claveTemporal(u.id, quien) };
   });
   // Tokens personales para el plugin y la API: los crea y revoca cada persona con su sesión (no con el token
-  // del servicio ni con otro token personal: un token no fabrica tokens).
+  // del servicio ni con otro token personal: un token no fabrica tokens). Un token sirve en todos sus ambientes.
   const soloSesion = ctx => ctx.usuario && ctx.sesionHash ? null : error(400, "Entre con su correo y contraseña para administrar sus tokens.");
-  ruta("GET", "/api/acceso/tokens", (q, p, c, quien, ctx) => soloSesion(ctx) || ctx.db.tokensApi(ctx.usuario.id));
+  ruta("GET", "/api/acceso/tokens", (q, p, c, quien, ctx) => soloSesion(ctx) || directorio.tokensApi(ctx.usuario.id));
   ruta("POST", "/api/acceso/tokens", (q, p, cuerpo, quien, ctx) => {
     if (soloSesion(ctx)) return soloSesion(ctx);
     if (ctx.usuario.rol !== "contable") return error(403, "Solo los contables usan el plugin.");
-    try { return ctx.db.crearTokenApi(ctx.usuario.id, cuerpo.nombre, quien); } catch (e) { return error(400, e.message); }
+    try { return directorio.crearTokenApi(ctx.usuario.id, cuerpo.nombre, quien); } catch (e) { return error(400, e.message); }
   });
   // Archivo del plugin para OTRA persona: un contable con sesión emite un token personal a nombre de un contable
-  // activo y recibe el oficina-hacienda.json ya armado (url, token, quien) para entregárselo. El token es de esa
-  // persona (ella lo ve en su lista y lo puede revocar); queda auditado quién lo emitió.
+  // con acceso a este ambiente y recibe el oficina-hacienda.json ya armado (url, token, quien) para entregárselo.
+  // El token es de esa persona (ella lo ve en su lista y lo puede revocar); queda auditado quién lo emitió.
   ruta("POST", "/api/usuarios/:id/plugin", (q, p, cuerpo, quien, ctx) => {
     if (soloSesion(ctx)) return soloSesion(ctx);
     if (ctx.usuario.rol !== "contable") return error(403, "Solo un contable emite archivos del plugin.");
-    const u = ctx.db.usuario(Number(p.id));
+    const u = directorio.cuenta(Number(p.id));
     if (!u || !u.activo) return error(404, "No existe ese usuario o está inactivo.");
-    if (u.rol !== "contable") return error(400, "El plugin es para contables; los receptores no declaran.");
+    if (directorio.rolEn(u, ctx.inquilino.id) !== "contable") return error(400, "El plugin es para contables con acceso a este ambiente; los receptores no declaran.");
     const base = String(cuerpo.base || "").replace(/\/+$/, "");
     if (!/^https?:\/\//.test(base)) return error(400, "Falta la dirección de la Oficina (base).");
     const emitido = `plugin de ${u.nombre || u.correo} (emitido por ${ctx.usuario.nombre || ctx.usuario.correo})`;
-    let t; try { t = ctx.db.crearTokenApi(u.id, emitido, quien); } catch (e) { return error(400, e.message); }
+    let t; try { t = directorio.crearTokenApi(u.id, emitido, quien); } catch (e) { return error(400, e.message); }
     return { archivo: { url: base + (ctx.prefijo || ""), token: t.token, quien: `plugin (${u.nombre || u.correo})` }, nombreArchivo: "oficina-hacienda.json", tokenId: t.id, para: { id: u.id, correo: u.correo, nombre: u.nombre } };
   });
   ruta("POST", "/api/acceso/tokens/:id/revocar", (q, p, cuerpo, quien, ctx) => {
     if (soloSesion(ctx)) return soloSesion(ctx);
-    try { ctx.db.revocarTokenApi(Number(p.id), ctx.usuario.id, quien); return { ok: true }; } catch (e) { return error(404, e.message); }
+    try { directorio.revocarTokenApi(Number(p.id), ctx.usuario.id, quien); return { ok: true }; } catch (e) { return error(404, e.message); }
   });
   // La propia: con sesión personal (token no: no hay «propia»). Cierra las otras sesiones de la persona.
   ruta("POST", "/api/acceso/cambiar-clave", (q, p, cuerpo, quien, ctx) => {
     if (!ctx.usuario) return error(400, "Entre con su correo y contraseña para cambiarla.");
-    try { ctx.db.cambiarClave(ctx.usuario.id, cuerpo.actual, cuerpo.nueva, quien); } catch (e) { return error(400, e.message); }
-    ctx.db.cerrarSesionesDe(ctx.usuario.id, { excepto: ctx.sesionHash || null });
+    try { directorio.cambiarClave(ctx.usuario.id, cuerpo.actual, cuerpo.nueva, quien); } catch (e) { return error(400, e.message); }
+    directorio.cerrarSesionesDe(ctx.usuario.id, { excepto: ctx.sesionHash || null });
     return { ok: true };
   }, AMBOS);
-  ruta("POST", "/api/usuarios/:id/desactivar", (q, p, cuerpo, quien, ctx) => { ctx.db.desactivarUsuario(Number(p.id), quien); return { ok: true }; });
+  // Quitar: un administrador desactiva la cuenta entera; un contable solo le quita el acceso a este ambiente.
+  ruta("POST", "/api/usuarios/:id/desactivar", (q, p, cuerpo, quien, ctx) => {
+    const u = directorio.cuenta(Number(p.id));
+    if (!u) return error(404, "No existe esa cuenta.");
+    if (u.administrador && !esAdmin(ctx)) return error(403, "A un administrador solo lo desactiva otro administrador.");
+    if (ctx.usuario && u.id === ctx.usuario.id) return error(400, "No puede desactivarse a sí mismo.");
+    if (esAdmin(ctx) && cuerpo.cuenta !== false) {
+      if (u.administrador && directorio.administradores().length <= 1) return error(400, "Es el único administrador.");
+      directorio.desactivarCuenta(u.id, quien); return { ok: true, cuenta: true };
+    }
+    directorio.quitarAcceso(u.id, ctx.inquilino.id, quien);
+    return { ok: true, cuenta: false };
+  });
   ruta("POST", "/api/usuarios/:id/invitar", async (q, p, cuerpo, quien, ctx) => {
-    const u = ctx.db.usuario(Number(p.id));
+    const u = directorio.cuenta(Number(p.id));
     if (!u || !u.activo) return error(404, "No existe ese usuario o está desactivado.");
     const token = randomBytes(24).toString("base64url");
-    const vence = ctx.db.crearInvitacion(u.id, hash(token), { quien });
+    const vence = directorio.crearInvitacion(u.id, hash(token), { quien });
+    ctx.db.auditar(quien, "invitar", "usuario", u.id, { vence });
     const base = String(cuerpo.base || "").replace(/\/+$/, "");
     const enlace = `${base}${ctx.prefijo || ""}/?t=${token}`;
     let enviado = false, errorCorreo = null;
@@ -594,7 +637,9 @@ export function crearApi(opciones) {
   // --- ambientes: la misma Oficina conectada a varios Odoo (iasima, sima, otros clientes). Pestaña Ambientes.
   const describirAmbiente = (i, ctx) => ({ id: i.id, nombre: i.nombre, color: i.color, prefijo: `/t/${i.id}`, actual: i.id === ctx.inquilino.id, origen: i.origen || "entorno",
     odoo: { url: i.cfg.ODOO_SIMULADO ? `simulado: ${i.cfg.ODOO_SIMULADO}` : (i.cfg.ODOO_URL || null), db: i.cfg.ODOO_DB || null, usuario: i.cfg.ODOO_USER || null }, creadoPor: i.creadoPor || null, creadoEn: i.creadoEn || null });
-  ruta("GET", "/api/ambientes", (q, p, c, quien, ctx) => ({ ambientes: inquilinos().map(i => describirAmbiente(i, ctx)), sePuedenAgregar: Boolean(agregarAmbiente) }));
+  // Solo los ambientes a los que la persona tiene acceso (un administrador: todos). Con el token del servicio: todos.
+  const ambientesVisibles = ctx => { if (!ctx.usuario) return inquilinos(); const ok = new Set(directorio.ambientesDe(ctx.usuario, inquilinos().map(i => i.id)).map(a => a.inquilino)); return inquilinos().filter(i => ok.has(i.id)); };
+  ruta("GET", "/api/ambientes", (q, p, c, quien, ctx) => ({ ambientes: ambientesVisibles(ctx).map(i => describirAmbiente(i, ctx)), sePuedenAgregar: Boolean(agregarAmbiente) && (!ctx.usuario || esAdmin(ctx)) }), AMBOS);
   // Probar una conexión antes de guardarla: entra a Odoo y cuenta compañías. Nunca guarda nada.
   const probarOdoo = async a => {
     const odoo = new Odoo({ url: a.odooUrl, db: a.odooDb, user: a.odooUser, password: a.odooPassword, timeoutMs: 30_000, reintentos: 0 });
@@ -609,6 +654,7 @@ export function crearApi(opciones) {
   });
   ruta("POST", "/api/ambientes", async (q, p, cuerpo, quien, ctx) => {
     if (!agregarAmbiente) return error(501, "Este servicio no permite agregar ambientes en caliente.");
+    if (ctx.usuario && !esAdmin(ctx)) return error(403, "Solo un administrador crea ambientes.");
     let a; try { a = validarAmbiente(cuerpo); } catch (e) { return error(400, e.message); }
     if (inquilinos().some(i => i.id === a.id)) return error(409, `Ya existe un ambiente con el identificador «${a.id}».`);
     let prueba; try { prueba = await probarOdoo(a); } catch (e) { return error(502, `No se guardó: no se pudo entrar a ${a.odooUrl} (base ${a.odooDb}, usuario ${a.odooUser}): ${e.message}`); }
@@ -616,40 +662,33 @@ export function crearApi(opciones) {
     guardarAmbientes(raizProyecto, [...leerAmbientes(raizProyecto).filter(x => x.id !== a.id), guardado]);
     const globales = Object.fromEntries(Object.entries(ctx.cfg).filter(([k]) => !/^(ODOO_|BASE_DE_DATOS)/.test(k)));
     const nuevo = agregarAmbiente(inquilinoDeAmbiente(guardado, globales, raizProyecto));
-    // Los contables de este ambiente entran igual en el nuevo (misma contraseña); los receptores no (son de un buzón).
-    const copiados = nuevo.db.importarUsuarios(ctx.db.exportarUsuarios().filter(u => u.rol === "contable"));
+    // Entran al ambiente nuevo los administradores (de oficio) y todos los contables de la firma; los receptores no (son de un buzón).
+    let copiados = 0;
+    for (const c of directorio.contablesYAdministradores()) if (!c.administrador && directorio.darAcceso(c.id, a.id, "contable", quien)) copiados++;
     ctx.db.auditar(quien, "agregar-ambiente", "ambiente", null, { id: a.id, nombre: a.nombre, odooUrl: a.odooUrl, odooDb: a.odooDb, companias: prueba.companias, usuariosCopiados: copiados });
+    directorio.auditar(quien, "agregar-ambiente", "ambiente", null, { id: a.id, contablesConAcceso: copiados, administradores: directorio.administradores().length });
     return { ...describirAmbiente(nuevo.inquilino, ctx), companias: prueba.companias, usuariosCopiados: copiados };
   });
-  // Cambiar de ambiente sin volver a entrar: la sesión (o el token) de este ambiente se traslada al otro.
-  // Devuelve a dónde ir; la cookie del otro ambiente va en la respuesta (ver más abajo, en el servidor).
+  // Cambiar de ambiente: la sesión es una sola (cookie global), así que basta con verificar el acceso y decir a dónde ir.
   ruta("POST", "/api/ambientes/:id/cambiar", (q, p, cuerpo, quien, ctx) => {
     const destino = contextos.find(c => c.inquilino.id === String(p.id).toLowerCase());
     if (!destino) return error(404, "No existe ese ambiente.");
     if (destino.inquilino.id === ctx.inquilino.id) return { prefijo: ctx.prefijo || "" };
-    let traslado = null;
     if (ctx.usuario) {
-      // el mismo correo en el otro ambiente; si no existe, se crea con la misma contraseña y rol
-      let u = destino.db.usuarioPorCorreo(ctx.usuario.correo);
-      if (!u || !u.activo) { destino.db.importarUsuarios([ctx.db.exportarUsuarios().find(x => x.id === ctx.usuario.id)]); u = destino.db.usuarioPorCorreo(ctx.usuario.correo); }
-      if (!u) return error(403, "No se pudo trasladar su usuario al otro ambiente.");
-      traslado = { tipo: "sesion", usuarioId: u.id };
-      destino.db.auditar(quien, "entrar", "usuario", u.id, { con: "cambio de ambiente", desde: ctx.inquilino.id });
-    } else if (destino.cfg.SERVICIO_TOKEN && destino.cfg.SERVICIO_TOKEN === ctx.cfg.SERVICIO_TOKEN) {
-      traslado = { tipo: "token" };
-    } else if (!destino.cfg.SERVICIO_TOKEN) {
-      traslado = { tipo: "abierto" };
-    } else return error(403, "El otro ambiente tiene otro token: entre allá con su usuario y contraseña.");
-    return { prefijo: `/t/${destino.inquilino.id}`, nombre: destino.inquilino.nombre, __traslado: { destino, traslado } };
-  });
+      if (!directorio.rolEn(ctx.usuario, destino.inquilino.id)) return error(403, "No tiene acceso a ese ambiente: pídaselo a un administrador.");
+      destino.db.auditar(quien, "entrar", "usuario", ctx.usuario.id, { con: "cambio de ambiente", desde: ctx.inquilino.id });
+    } else if (destino.cfg.SERVICIO_TOKEN && destino.cfg.SERVICIO_TOKEN !== ctx.cfg.SERVICIO_TOKEN) return error(403, "El otro ambiente tiene otro token: entre allá con su usuario y contraseña.");
+    const traslado = !ctx.usuario && destino.cfg.SERVICIO_TOKEN ? { tipo: "token" } : null;
+    return { prefijo: `/t/${destino.inquilino.id}`, nombre: destino.inquilino.nombre, ...(traslado ? { __traslado: { destino, traslado } } : {}) };
+  }, AMBOS);
 
   // Un usuario ya registrado pide su enlace por correo (solo funciona con SMTP; nunca revela si el correo existe).
   ruta("POST", "/api/acceso/pedir", async (q, p, cuerpo, quien, ctx) => {
-    const u = ctx.db.usuarioPorCorreo(cuerpo.correo);
+    const u = directorio.cuentaPorCorreo(cuerpo.correo);
     if (!(ctx.cfg.SMTP_HOST && ctx.cfg.SMTP_USER && ctx.cfg.SMTP_PASS)) return error(503, "El envío de correo no está configurado; pida el enlace a su contador.");
     if (u && u.activo) {
       const token = randomBytes(24).toString("base64url");
-      ctx.db.crearInvitacion(u.id, hash(token), { minutos: 30, quien: "acceso/pedir" });
+      directorio.crearInvitacion(u.id, hash(token), { minutos: 30, quien: "acceso/pedir" });
       const enlace = `${String(cuerpo.base || "").replace(/\/+$/, "")}${ctx.prefijo || ""}/?t=${token}`;
       try { await enviarCorreo({ cfg: ctx.cfg, para: u.correo, asunto: `Su enlace de acceso a la Oficina ${ctx.inquilino.nombre}`, html: `<p><a href="${esc(enlace)}">${esc(enlace)}</a> (vale 30 minutos, una sola vez)</p>`, texto: enlace }); }
       catch { /* no se revela nada */ }
@@ -681,7 +720,7 @@ export function crearApi(opciones) {
       const nombreCookie = `oficina_${ctx.inquilino.id}`;
       // Hacia afuera (túnel, proxy u otra máquina) solo se sirve si hay con qué entrar: usuarios con contraseña
       // (y sus tokens personales) o el SERVICIO_TOKEN. Sin ninguno, la Oficina es solo de esta PC.
-      const conUsuarios = ctx.db.hayContableConClave();
+      const conUsuarios = directorio.hayContableConClave();
       if (remota && !token && !conUsuarios) {
         log(`Acceso remoto rechazado (${ip}) a ${url.pathname}: sin SERVICIO_TOKEN ni usuarios con contraseña`);
         return responder(res, 403, { error: "Esta oficina no acepta conexiones remotas todavía: configure SERVICIO_TOKEN en el servicio para crear el primer usuario." });
@@ -689,15 +728,23 @@ export function crearApi(opciones) {
       if (req.method === "POST" && !esJSON(req)) return responder(res, 415, { error: "Las peticiones tienen que ser JSON." });
       const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
       const porBearer = Boolean(token) && igual(String(req.headers.authorization || ""), `Bearer ${token}`);
-      // Token personal (ofi_…): la petición es de esa persona, con su nombre y su rol.
-      const porTokenPersonal = !porBearer && bearer.startsWith("ofi_") ? ctx.db.usuarioDeTokenApi(bearer) : null;
-      if (!porBearer && bearer && !porTokenPersonal) { intentos.fallo(ip); log(`Token no válido desde ${ip} a ${pathname}`); return responder(res, 401, { error: "El token no es válido o fue revocado. Cree uno nuevo en la Oficina (su nombre → Token para el plugin)." }); }
+      // Token personal (ofi_…): la petición es de esa persona; su rol aquí sale de sus membresías (administrador: contable).
+      const cuentaToken = !porBearer && bearer.startsWith("ofi_") ? directorio.cuentaDeTokenApi(bearer) : null;
+      if (!porBearer && bearer && !cuentaToken) { intentos.fallo(ip); log(`Token no válido desde ${ip} a ${pathname}`); return responder(res, 401, { error: "El token no es válido o fue revocado. Cree uno nuevo en la Oficina (Hacienda → Token para el plugin)." }); }
+      if (cuentaToken && !directorio.rolEn(cuentaToken, ctx.inquilino.id)) { log(`Token de ${cuentaToken.correo} sin acceso a ${ctx.inquilino.id} (${ip})`); return responder(res, 403, { error: `Su cuenta no tiene acceso al ambiente ${ctx.inquilino.nombre}: pídaselo a un administrador.`, sinAcceso: true }); }
+      const porTokenPersonal = cuentaToken ? { ...directorio.enAmbiente(cuentaToken, ctx.inquilino.id), tokenApi: cuentaToken.tokenApi } : null;
       if (req.method === "POST" && !porBearer && !porTokenPersonal && origenAjeno(req)) {
         log(`POST con origen ajeno rechazado (${ip}): ${req.headers.origin} → ${url.pathname}`);
         return responder(res, 403, { error: "Origen no permitido." });
       }
       const entradas = ["/api/entrar", "/api/acceso/entrar", "/api/acceso/clave", "/api/acceso/primero"];
       if (req.method === "POST" && entradas.includes(pathname) && intentos.bloqueado(ip)) return responder(res, 429, { error: "Demasiados intentos. Espere 15 minutos." });
+      // Una sola cookie de sesión para todos los ambientes (Path=/): la persona entra una vez y cambia de ambiente sin volver a entrar.
+      const nombreSesion = "sesion_oficina";
+      const seguro = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+      const cookieSesion = id => `${nombreSesion}=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${seguro}`;
+      const abrirSesion = (u, con) => { const id = randomBytes(24).toString("base64url"); directorio.crearSesion(hash(id), u.id); ctx.db.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "usuario", u.id, { con }); res.setHeader("Set-Cookie", cookieSesion(id)); };
+      const vistaUsuario = u => { const e = directorio.enAmbiente(u, ctx.inquilino.id); return { correo: u.correo, nombre: u.nombre, rol: e.rol, administrador: e.administrador, claveTemporal: Boolean(u.clave_temporal), ambientes: directorio.ambientesDe(u, inquilinos().map(i => i.id)) }; };
 
       // Entrar: valida el token y lo deja en una cookie (HttpOnly) para la app y la oficina 2D.
       if (pathname === "/api/entrar" && req.method === "POST") {
@@ -705,72 +752,69 @@ export function crearApi(opciones) {
         if (!token) return responder(res, 200, { ok: true, token: false });
         if (!igual(String(cuerpo.token || ""), token)) { intentos.fallo(ip); log(`Token incorrecto desde ${ip}`); return responder(res, 401, { error: "Token incorrecto." }); }
         intentos.limpiar(ip);
-        res.setHeader("Set-Cookie", `${nombreCookie}=${firmar(token)}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
+        res.setHeader("Set-Cookie", `${nombreCookie}=${firmar(token)}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${seguro}`);
         return responder(res, 200, { ok: true, token: true });
       }
-      // Primera vez (la Oficina no tiene ningún contable con contraseña): con el token del servicio se crea el
-      // primer contable, con su correo y su contraseña, y queda dentro con sesión personal. Después de eso el token
-      // ya no sirve para personas: los demás usuarios los crea ese contable en la pestaña Usuarios.
+      // Primera vez (el directorio no tiene nadie con poder de contable y contraseña): con el token del servicio se
+      // crea el primer ADMINISTRADOR, con su correo y su contraseña, y queda dentro. Después de eso el token ya no
+      // sirve para personas: los demás usuarios los crea un administrador o contable en la pestaña Usuarios.
       if (pathname === "/api/acceso/primero" && req.method === "POST") {
         const cuerpo = await leerCuerpo(req);
-        if (ctx.db.hayContableConClave()) return responder(res, 409, { error: "Esta Oficina ya tiene contables con contraseña: pídale la suya a uno de ellos (pestaña Usuarios)." });
+        if (directorio.hayContableConClave()) return responder(res, 409, { error: "Esta Oficina ya tiene contables con contraseña: pídale la suya a uno de ellos (pestaña Usuarios)." });
         if (token && !igual(String(cuerpo.token || ""), token)) { intentos.fallo(ip); log(`Token incorrecto (primer alta) desde ${ip}`); return responder(res, 401, { error: "Token incorrecto." }); }
         intentos.limpiar(ip);
         const clave = String(cuerpo.clave || "");
         if (clave.length < 10) return responder(res, 400, { error: "La contraseña debe tener al menos 10 caracteres." });
         if (clave.length > 200) return responder(res, 400, { error: "Contraseña demasiado larga." });
         let u;
-        try { u = ctx.db.crearUsuario({ correo: cuerpo.correo, nombre: String(cuerpo.nombre || "").trim() || null, rol: "contable", quien: "primer alta" }); ctx.db.ponerClave(u.id, cuerpo.clave, { temporal: false, quien: u.correo }); }
+        try { u = directorio.crearCuenta({ correo: cuerpo.correo, nombre: String(cuerpo.nombre || "").trim() || null, administrador: true, quien: "primer alta" }); directorio.ponerClave(u.id, cuerpo.clave, { temporal: false, quien: u.correo }); }
         catch (e) { return responder(res, 400, { error: e.message }); }
-        const id = randomBytes(24).toString("base64url");
-        ctx.db.crearSesion(hash(id), u.id);
-        ctx.db.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "usuario", u.id, { con: "primer alta" });
-        res.setHeader("Set-Cookie", `sesion_${ctx.inquilino.id}=${id}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
-        return responder(res, 200, { ok: true, usuario: { correo: u.correo, nombre: u.nombre, rol: u.rol } });
+        abrirSesion(u, "primer alta");
+        return responder(res, 200, { ok: true, usuario: vistaUsuario(u) });
       }
       if (pathname === "/api/salir" && req.method === "POST") {
         // Sale de todo: la sesión personal (si la hay) y la cookie del token.
-        const sh = cookie(req, `sesion_${ctx.inquilino.id}`);
-        if (sh) ctx.db.cerrarSesion(hash(sh));
-        res.setHeader("Set-Cookie", [`${nombreCookie}=; Path=${r0.prefijo || "/"}; HttpOnly; Max-Age=0`, `sesion_${ctx.inquilino.id}=; Path=${r0.prefijo || "/"}; HttpOnly; Max-Age=0`]);
+        directorio.cerrarSesion(hash(cookie(req, nombreSesion)));
+        res.setHeader("Set-Cookie", [`${nombreCookie}=; Path=${r0.prefijo || "/"}; HttpOnly; Max-Age=0`, `${nombreSesion}=; Path=/; HttpOnly; Max-Age=0`]);
         return responder(res, 200, { ok: true });
       }
       // Canje de una invitación: POST /api/acceso/entrar {token} → sesión en cookie.
-      const nombreSesion = `sesion_${ctx.inquilino.id}`;
       if (pathname === "/api/acceso/entrar" && req.method === "POST") {
         const cuerpo = await leerCuerpo(req);
-        const u = ctx.db.canjearInvitacion(hash(String(cuerpo.token || "")));
+        const u = directorio.canjearInvitacion(hash(String(cuerpo.token || "")));
         if (!u) { intentos.fallo(ip); return responder(res, 401, { error: "El enlace no es válido, ya se usó o venció. Pida uno nuevo." }); }
-        const id = randomBytes(24).toString("base64url");
-        ctx.db.crearSesion(hash(id), u.id);
-        ctx.db.auditar(u.correo, "entrar", "usuario", u.id);
-        res.setHeader("Set-Cookie", `${nombreSesion}=${id}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
-        return responder(res, 200, { ok: true, usuario: { correo: u.correo, nombre: u.nombre, rol: u.rol } });
+        abrirSesion(u, "enlace");
+        return responder(res, 200, { ok: true, usuario: vistaUsuario(u) });
       }
       // Entrar con correo y contraseña: POST /api/acceso/clave {correo, clave} → sesión en cookie.
       if (pathname === "/api/acceso/clave" && req.method === "POST") {
         const cuerpo = await leerCuerpo(req);
-        const u = ctx.db.verificarClave(cuerpo.correo, cuerpo.clave);
+        const u = directorio.verificarClave(cuerpo.correo, cuerpo.clave);
         if (!u) { intentos.fallo(ip); log(`Contraseña incorrecta desde ${ip}`); return responder(res, 401, { error: "Correo o contraseña incorrectos." }); }
         intentos.limpiar(ip);
-        const id = randomBytes(24).toString("base64url");
-        ctx.db.crearSesion(hash(id), u.id);
-        ctx.db.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "usuario", u.id, { con: "contraseña" });
-        res.setHeader("Set-Cookie", `${nombreSesion}=${id}; Path=${r0.prefijo || "/"}; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
-        return responder(res, 200, { ok: true, usuario: { correo: u.correo, nombre: u.nombre, rol: u.rol, claveTemporal: Boolean(u.clave_temporal) } });
+        abrirSesion(u, "contraseña");
+        return responder(res, 200, { ok: true, usuario: vistaUsuario(u) });
       }
       if (pathname === "/api/acceso/salir" && req.method === "POST") {
-        ctx.db.cerrarSesion(hash(cookie(req, nombreSesion)));
-        res.setHeader("Set-Cookie", `${nombreSesion}=; Path=${r0.prefijo || "/"}; HttpOnly; Max-Age=0`);
+        directorio.cerrarSesion(hash(cookie(req, nombreSesion)));
+        res.setHeader("Set-Cookie", `${nombreSesion}=; Path=/; HttpOnly; Max-Age=0`);
         return responder(res, 200, { ok: true });
       }
 
-      // ¿Quién es? (1) token de servicio: contable sin nombre fijo; (2) sesión de un usuario registrado.
+      // ¿Quién es? (1) token de servicio: contable sin nombre fijo; (2) sesión o token personal de una cuenta del directorio.
       const porToken = porBearer || (Boolean(token) && igual(cookie(req, nombreCookie), firmar(token)));
       // El plugin se identifica en cada llamada (X-Plugin: oficina-hacienda/0.2.0): la pestaña Hacienda lo muestra en verde.
       if (req.headers["x-plugin"]) ctx0.pluginVisto = { cuando: new Date().toISOString(), version: String(req.headers["x-plugin"]).slice(0, 60), quien: String(req.headers["x-quien"] || "").slice(0, 120) };
       const sesionHash = hash(cookie(req, nombreSesion));
-      const usuario = porTokenPersonal || ctx.db.usuarioDeSesion(sesionHash);
+      const cuentaSesion = porTokenPersonal ? null : directorio.cuentaDeSesion(sesionHash);
+      // Con sesión pero sin acceso a ESTE ambiente: no está «fuera», está en el ambiente equivocado.
+      if (cuentaSesion && !directorio.rolEn(cuentaSesion, ctx.inquilino.id)) {
+        const suyos = directorio.ambientesDe(cuentaSesion, inquilinos().map(i => i.id)).map(a => { const i = inquilinos().find(x => x.id === a.inquilino); return { id: a.inquilino, nombre: i?.nombre || a.inquilino, prefijo: `/t/${a.inquilino}`, rol: a.rol }; });
+        if (pathname.startsWith("/api/")) return responder(res, 403, { error: `Su cuenta no tiene acceso al ambiente ${ctx.inquilino.nombre}: pídaselo a un administrador.`, sinAcceso: true, inquilino: marcaDe(ctx.inquilino), ambientes: suyos, usuario: { correo: cuentaSesion.correo, nombre: cuentaSesion.nombre } });
+        if (pathname === "/oficina") return redirigir(res, (r0.prefijo || "") + "/");
+        return estatico(res, raizProyecto, pathname);
+      }
+      const usuario = porTokenPersonal || (cuentaSesion ? directorio.enAmbiente(cuentaSesion, ctx.inquilino.id) : null);
       ctx.usuario = usuario; ctx.sesionHash = usuario && !porTokenPersonal ? sesionHash : null;
       if (porTokenPersonal && ctx0.pluginVisto && req.headers["x-plugin"]) ctx0.pluginVisto.quien = usuario.nombre ? `${usuario.nombre} <${usuario.correo}>` : usuario.correo;
       // Sin SERVICIO_TOKEN ni usuarios con contraseña, todo es contable (modo local de siempre).
@@ -783,7 +827,7 @@ export function crearApi(opciones) {
             const out = await r.fn(q, pathname.match(r.re).groups || {}, cuerpo, "anónimo", ctx);
             return out && out.__error ? responder(res, out.__error, { error: out.mensaje }) : responder(res, 200, out ?? {});
           }
-          return responder(res, 401, { error: "Hace falta entrar.", entrar: true, inquilino: marcaDe(ctx.inquilino), prefijo: ctx.prefijo || "", smtp: Boolean(ctx.cfg.SMTP_HOST && ctx.cfg.SMTP_USER && ctx.cfg.SMTP_PASS), conClaves: ctx.db.hayContableConClave() });
+          return responder(res, 401, { error: "Hace falta entrar.", entrar: true, inquilino: marcaDe(ctx.inquilino), prefijo: ctx.prefijo || "", smtp: Boolean(ctx.cfg.SMTP_HOST && ctx.cfg.SMTP_USER && ctx.cfg.SMTP_PASS), conClaves: directorio.hayContableConClave() });
         }
         if (pathname === "/oficina") return redirigir(res, (r0.prefijo || "") + "/");
         return estatico(res, raizProyecto, pathname);
@@ -825,12 +869,8 @@ export function crearApi(opciones) {
         if (out && out.__error) return responder(res, out.__error, { error: out.mensaje });
         if (out && out.__traslado) {
           const { destino, traslado } = out.__traslado; delete out.__traslado;
-          const ruta = `/t/${destino.inquilino.id}`, seguro = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
-          if (traslado.tipo === "sesion") {
-            const id = randomBytes(24).toString("base64url");
-            destino.db.crearSesion(hash(id), traslado.usuarioId);
-            res.setHeader("Set-Cookie", `sesion_${destino.inquilino.id}=${id}; Path=${ruta}; HttpOnly; SameSite=Strict; Max-Age=2592000${seguro}`);
-          } else if (traslado.tipo === "token") {
+          const ruta = `/t/${destino.inquilino.id}`;
+          if (traslado.tipo === "token") {
             res.setHeader("Set-Cookie", `oficina_${destino.inquilino.id}=${firmar(destino.cfg.SERVICIO_TOKEN)}; Path=${ruta}; HttpOnly; SameSite=Strict; Max-Age=2592000${seguro}`);
           }
         }
@@ -865,10 +905,10 @@ function estatico(res, raizProyecto, pathname) {
 }
 
 function normalizar(o) {
-  if (o.contextos) return { contextos: o.contextos, raizProyecto: o.raizProyecto, log: o.log, agregarAmbiente: o.agregarAmbiente || null };
+  if (o.contextos) return { contextos: o.contextos, raizProyecto: o.raizProyecto, log: o.log, agregarAmbiente: o.agregarAmbiente || null, directorio: o.directorio || null };
   const inquilino = o.inquilino || { id: "iasima", nombre: "IASIMA", color: null, logo: null, dominio: null, unico: true };
   return { contextos: [{ inquilino, db: o.db, corridas: o.corridas, programador: o.programador || null, director: o.director || null, cfg: o.cfg, raiz: o.raiz }],
-    raizProyecto: o.raizProyecto || o.raiz, log: o.log };
+    raizProyecto: o.raizProyecto || o.raiz, log: o.log, directorio: o.directorio || null };
 }
 
 const error = (codigo, mensaje) => ({ __error: codigo, mensaje });

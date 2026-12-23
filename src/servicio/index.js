@@ -22,6 +22,8 @@ const cfg = { ...cargarEnv(existsSync(rutaEnv) ? readFileSync(rutaEnv, "utf8") :
 const log = m => console.log(`  ${new Date().toLocaleTimeString("es-CR", { hour12: false })}  ${m}`);
 
 const inquilinos = cargarInquilinos(cfg, RAIZ);
+// Directorio central de personas: una cuenta por persona para todos los ambientes. Vive en inquilinos/ (el volumen).
+const directorio = new Directorio(cfg.DIRECTORIO ? resolve(RAIZ, cfg.DIRECTORIO) : join(RAIZ, "inquilinos", "directorio.db"));
 function crearContexto(inq, varios) {
   const c = inq.cfg;
   const logI = varios ? (m => log(`[${inq.id}] ${m}`)) : log;
@@ -29,12 +31,11 @@ function crearContexto(inq, varios) {
   const db = new BaseDeDatos(resolve(inq.raiz, c.BASE_DE_DATOS || "data/oficina.db"));
   const purgadas = db.purgarConversaciones(Number(c.DIRECTOR_RETENCION_DIAS || 30));
   if (purgadas) logI(`${purgadas} conversaciones del Director con más de ${c.DIRECTOR_RETENCION_DIAS || 30} días borradas`);
-  if (c.ADMIN_CORREO) {
-    try {
-      const a = db.asegurarContable({ correo: c.ADMIN_CORREO, nombre: c.ADMIN_NOMBRE || null, clave: c.ADMIN_CLAVE || null });
-      if (a && a.creado) logI(`contable de arranque ${a.correo} creado${a.claveDeVariable ? " con la contraseña de ADMIN_CLAVE (temporal: se cambia al entrar)" : `; contraseña temporal (una sola vez): ${a.claveTemporal}`}. Quite ADMIN_CORREO y ADMIN_CLAVE de las variables cuando ya haya entrado.`);
-    } catch (e) { logI(`contable de arranque: ${e.message}`); }
-  }
+  // Lo que este ambiente tenía en su tabla de usuarios (contraseñas, tokens, roles) pasa al directorio una sola vez.
+  try {
+    const m = directorio.importarDe(db, inq.id);
+    if (m && m.usuarios) logI(`directorio: ${m.usuarios} usuarios del ambiente revisados, ${m.cuentas} cuentas nuevas, ${m.tokens} tokens del plugin conservados`);
+  } catch (e) { logI(`directorio: no se pudo importar los usuarios del ambiente: ${e.message}`); }
   const prefijo = inq.unico || inq.dominio ? "" : `/t/${inq.id}`;
   const corridas = new Corridas({ db, cfg: c, raiz: inq.raiz, raizProyecto: RAIZ, marca: inq, prefijo, log: logI });
   const programador = new Programador({ corridas, db, cfg: c, log: logI });
@@ -42,6 +43,15 @@ function crearContexto(inq, varios) {
   return { inquilino: inq, db, corridas, programador, director, cfg: c, raiz: inq.raiz };
 }
 const contextos = inquilinos.map(inq => crearContexto(inq, inquilinos.length > 1));
+// ADMIN_CORREO (+ ADMIN_NOMBRE, ADMIN_CLAVE): administrador de arranque, para que quien administra el servicio
+// entre sin pedirle el alta a nadie. Va después de importar los ambientes: si ya existía con contraseña, solo asciende.
+if (cfg.ADMIN_CORREO) {
+  try {
+    const a = directorio.asegurarAdministrador({ correo: cfg.ADMIN_CORREO, nombre: cfg.ADMIN_NOMBRE || null, clave: cfg.ADMIN_CLAVE || null });
+    if (a && a.creado) log(`administrador de arranque ${a.correo} creado${a.claveDeVariable ? " con la contraseña de ADMIN_CLAVE (temporal: se cambia al entrar)" : `; contraseña temporal (una sola vez): ${a.claveTemporal}`}. Quite ADMIN_CORREO y ADMIN_CLAVE de las variables.`);
+    else if (a && a.ascendido) log(`${a.correo} pasa a administrador (ADMIN_CORREO)`);
+  } catch (e) { log(`administrador de arranque: ${e.message}`); }
+}
 // Un ambiente agregado desde la app entra en caliente: su contexto, su calendario, y la lista deja de ser «única».
 function agregarAmbiente(inq) {
   for (const x of contextos) x.inquilino.unico = false;
@@ -52,9 +62,9 @@ function agregarAmbiente(inq) {
   log(`ambiente agregado: ${inq.nombre} (${inq.id}) → ${inq.cfg.ODOO_URL} · base ${inq.cfg.ODOO_DB}`);
   return ctx;
 }
-const api = crearApi({ contextos, raizProyecto: RAIZ, log, agregarAmbiente });
+const api = crearApi({ contextos, raizProyecto: RAIZ, log, agregarAmbiente, directorio });
 import("./seguridad.js").then(({ avisosDeArranque }) => {
-  for (const x of contextos) for (const a of avisosDeArranque(x.cfg, { conUsuarios: x.db.hayContableConClave() })) console.log(`  ⚠ ${x.inquilino.id}: ${a}`);
+  for (const x of contextos) for (const a of avisosDeArranque(x.cfg, { conUsuarios: directorio.hayContableConClave() })) console.log(`  ⚠ ${x.inquilino.id}: ${a}`);
 });
 
 const puerto = Number(cfg.PUERTO || 4180);
@@ -77,4 +87,4 @@ api.listen(puerto, host, () => {
   for (const x of contextos) x.programador.iniciar();
 });
 
-for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { for (const x of contextos) { x.programador.detener(); x.db.cerrar(); } api.close(); process.exit(0); });
+for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { for (const x of contextos) { x.programador.detener(); x.db.cerrar(); } directorio.cerrar(); api.close(); process.exit(0); });
