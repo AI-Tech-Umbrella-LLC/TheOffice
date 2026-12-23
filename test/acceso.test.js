@@ -24,10 +24,11 @@ function proyectoTemporal() {
   return r;
 }
 
-async function servidor() {
+async function servidor() { return servidorCon({}); }
+async function servidorCon(extra) {
   const raiz = proyectoTemporal();
   const db = new BaseDeDatos(":memory:");
-  const cfg = { ODOO_SIMULADO: "test/simulado/instancia.json", ALERTA_REFERENCIA: "ultimo-correo", SERVICIO_TOKEN: "admin-token" };
+  const cfg = { ODOO_SIMULADO: "test/simulado/instancia.json", ALERTA_REFERENCIA: "ultimo-correo", SERVICIO_TOKEN: "admin-token", ...extra };
   const corridas = new Corridas({ db, cfg, raiz, raizProyecto: raiz });
   const directorio = new Directorio(":memory:");
   const srv = crearApi({ db, corridas, cfg, raiz, raizProyecto: raiz, directorio });
@@ -322,4 +323,40 @@ test("Entrada de la firma: con FIRMA_NOMBRE la raíz es de la firma (entrar, ver
     assert.equal((await llamar("/api/salir", { metodo: "POST", cuerpo: {}, cookie: sesion })).status, 200);
     assert.equal((await llamar("/t/iasima/api/estado", { cookie: sesion })).status, 401);
   } finally { srv.close(); }
+});
+
+test("Recuperar contraseña por correo: la API nunca revela si el correo existe, sin SMTP avisa; con el enlace se define la nueva y la persona queda dentro (ambiente y entrada de la firma)", async () => {
+  const { createHash } = await import("node:crypto");
+  const h = t => createHash("sha256").update(t).digest("hex");
+  const { db, directorio, srv, llamar } = await servidor();
+  try {
+    const ana = directorio.crearCuenta({ correo: "ana@firma.cr", nombre: "Ana", quien: "p" }); directorio.darAcceso(ana.id, "iasima", "contable", "p"); directorio.ponerClave(ana.id, "clave-vieja-123");
+    // sin SMTP: 503 claro (la persona sabe que debe pedir una temporal)
+    const sinSmtp = await llamar("/api/acceso/recuperar", { metodo: "POST", cuerpo: { correo: "ana@firma.cr", base: "https://oficina.cr" } });
+    assert.equal(sinSmtp.status, 503);
+    // el restablecimiento en sí, con un enlace emitido por el directorio (como lo haría el correo)
+    directorio.crearRestablecimiento(ana.id, h("enlace-1"));
+    const mirar = await llamar("/api/acceso/restablecer?token=enlace-1");
+    assert.equal(mirar.status, 200); assert.equal((await mirar.json()).correo, "ana@firma.cr");
+    assert.equal((await llamar("/api/acceso/restablecer?token=nada")).status, 410);
+    const corta = await llamar("/api/acceso/restablecer", { metodo: "POST", cuerpo: { token: "enlace-1", clave: "corta" } });
+    assert.equal(corta.status, 400);
+    const ok = await llamar("/api/acceso/restablecer", { metodo: "POST", cuerpo: { token: "enlace-1", clave: "clave-nueva-456" } });
+    assert.equal(ok.status, 200);
+    const sesion = ok.headers.get("set-cookie").split(";")[0]; assert.match(sesion, /^sesion_oficina=/);
+    const j = await ok.json(); assert.equal(j.usuario.correo, "ana@firma.cr"); assert.equal(j.usuario.claveTemporal, false);
+    assert.equal((await (await llamar("/api/estado", { cookie: sesion })).json()).usuario.correo, "ana@firma.cr");
+    assert.equal((await llamar("/api/acceso/clave", { metodo: "POST", cuerpo: { correo: "ana@firma.cr", clave: "clave-vieja-123" } })).status, 401);
+    assert.equal((await llamar("/api/acceso/restablecer", { metodo: "POST", cuerpo: { token: "enlace-1", clave: "clave-otra-789" } })).status, 400, "no se usa dos veces");
+    assert.ok(db.auditoria().some(a => a.accion === "entrar" && a.detalle?.con === "restablecer contraseña"));
+  } finally { srv.close(); }
+  // con SMTP configurado (a un servidor que no existe): la respuesta es la misma exista o no el correo, y queda el pedido
+  const dos = await servidorCon({ SMTP_HOST: "127.0.0.1", SMTP_PORT: "1", SMTP_USER: "x", SMTP_PASS: "y" });
+  try {
+    const ana = dos.directorio.crearCuenta({ correo: "ana@firma.cr", nombre: "Ana", quien: "p" }); dos.directorio.ponerClave(ana.id, "clave-vieja-123");
+    const a = await (await dos.llamar("/api/acceso/recuperar", { metodo: "POST", cuerpo: { correo: "ana@firma.cr", base: "https://oficina.cr" } })).json();
+    const b = await (await dos.llamar("/api/acceso/recuperar", { metodo: "POST", cuerpo: { correo: "nadie@firma.cr", base: "https://oficina.cr" } })).json();
+    assert.deepEqual(a, b, "misma respuesta exista o no el correo");
+    assert.ok(dos.directorio.auditoria().some(x => x.accion === "pedir-restablecer" && x.objeto_id === ana.id));
+  } finally { dos.srv.close(); }
 });

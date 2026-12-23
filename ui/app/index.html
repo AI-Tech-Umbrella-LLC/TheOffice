@@ -273,8 +273,9 @@ function pedirEntrada(m, smtp, conClaves){
     '<form id="clave"><div class="fila"><input class="f" id="cCorreo" type="email" placeholder="correo" style="flex:1" autocomplete="username" autofocus required></div>'+
     '<div class="fila"><input class="f" id="cClave" type="password" placeholder="contraseña" style="flex:1" autocomplete="current-password" required></div>'+
     '<div class="fila"><button class="b" type="submit">Entrar</button></div><div class="sub" id="cMsg"></div></form>'+
-    '<div class="sub" style="margin:14px 0 6px">¿Sin contraseña? Pídasela a su contador: la crea en la pestaña Usuarios y se cambia al entrar. '+(smtp?'Si tiene usuario, también puede pedir un enlace de acceso a su correo.':'')+'</div>'+
-    (smtp?'<form id="pedir"><div class="fila"><input class="f" id="pCorreo" type="email" placeholder="su correo" style="flex:1"><button class="b gh" type="submit">Enviarme un enlace</button></div><div class="sub" id="pMsg"></div></form>':"")+
+    '<div class="sub" style="margin:14px 0 6px">¿Sin contraseña? Pídasela a su contador: la crea en la pestaña Usuarios y se cambia al entrar.</div>'+
+    '<details id="olvide" style="margin:6px 0 2px"><summary class="sub" style="cursor:pointer">¿Olvidó su contraseña?</summary>'+
+    '<form id="recuperar" style="margin-top:8px"><div class="sub" style="margin-bottom:6px">Le mandamos a su correo un enlace de 30 minutos para elegir una contraseña nueva.</div><div class="fila"><input class="f" id="rCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required><button class="b gh" type="submit">Enviarme el enlace</button></div><div class="sub" id="rMsg"></div></form></details>'+
     (conClaves!==false?'':'<div class="sub" style="margin-top:18px"><b>Primera vez.</b> Esta Oficina todavía no tiene contables con contraseña: cree el primero con el token del servicio (está en las variables del servicio). Los demás usuarios se crean después en la pestaña Usuarios; el token no se vuelve a pedir.</div>'+
       '<form id="primero" style="margin-top:8px"><div class="fila"><input class="f" id="fCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required></div>'+
       '<div class="fila"><input class="f" id="fNombre" placeholder="su nombre" style="flex:1" required></div>'+
@@ -288,9 +289,10 @@ function pedirEntrada(m, smtp, conClaves){
       .then(function(j){ $("#token").value=""; try{ localStorage.removeItem("iasima_token"); }catch(e){} if(j.usuario&&j.usuario.claveTemporal) pedirClaveNueva(m, true); else cargar(); })
       .catch(falla("#cMsg"));
   });
-  var pf=$("#pedir"); if(pf) pf.addEventListener("submit", function(ev){ ev.preventDefault();
-    fetch(PREFIJO+"/api/acceso/pedir",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({correo:$("#pCorreo").value.trim(), base:location.origin}),credentials:"same-origin"})
-      .then(function(r){ return r.json(); }).then(function(j){ $("#pMsg").textContent=j.mensaje||j.error||"Listo."; }); });
+  $("#recuperar").addEventListener("submit", function(ev){ ev.preventDefault(); var b=ev.target.querySelector("button"); b.disabled=true;
+    fetch(PREFIJO+"/api/acceso/recuperar",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({correo:$("#rCorreo").value.trim(), base:location.origin}),credentials:"same-origin"})
+      .then(function(r){ return r.json().then(function(j){ return {ok:r.ok, j:j}; }); }).then(function(x){ $("#rMsg").textContent=x.j.mensaje||x.j.error||"Listo."; $("#rMsg").style.color=x.ok?"":"var(--critico)"; b.disabled=false; })
+      .catch(function(e){ $("#rMsg").textContent=e.message; b.disabled=false; }); });
   var pr=$("#primero"); if(pr) pr.addEventListener("submit", function(ev){ ev.preventDefault();
     fetch(PREFIJO+"/api/acceso/primero",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({correo:$("#fCorreo").value.trim(), nombre:$("#fNombre").value.trim(), clave:$("#fClave").value, token:$("#fToken").value.trim()}),credentials:"same-origin"})
       .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||"No se pudo crear el usuario."); return j; }); })
@@ -1821,7 +1823,30 @@ $("#main").addEventListener("click", function(ev){
   else if (t.id==="cPrueba"){ msg("Enviando a su correo…"); api("/api/correos/enviar",{real:false}).then(function(j){ msg(j.enviados.length+" enviados en modo prueba"+(j.fallos.length?", "+j.fallos.length+" fallos":"")+"."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
   else if (t.id==="cReal"){ if(!confirm("Esto manda los correos aprobados A CADA RECEPTOR. ¿Continuar?")) return; msg("Enviando…"); api("/api/correos/enviar",{real:true}).then(function(j){ msg(j.enviados.length+" enviados a los receptores"+(j.fallos.length?", "+j.fallos.length+" fallos":"")+"."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
 });
+// Enlace de restablecer contraseña (?r=…): se comprueba sin gastarlo, se pide la nueva y la persona queda dentro.
+function restablecerContrasena(token){
+  $("#vivo").hidden=true; $("#app").classList.add("fuera"); $("#titulo").textContent=""; $("#subtitulo").textContent="";
+  var pintarForm=function(correo){
+    $("#vista").innerHTML='<section style="max-width:420px;margin:40px auto"><h2>Elija su contraseña nueva</h2><div class="sub" style="margin-bottom:10px">Para <b>'+esc(correo)+'</b>. Al menos 10 caracteres. Las sesiones abiertas con su usuario se cierran.</div>'+
+      '<form id="rest"><div class="fila"><input class="f" id="rsNueva" type="password" placeholder="contraseña nueva" style="flex:1" autocomplete="new-password" required minlength="10"></div>'+
+      '<div class="fila"><input class="f" id="rsOtra" type="password" placeholder="repita la nueva" style="flex:1" autocomplete="new-password" required></div>'+
+      '<div class="fila"><button class="b" type="submit">Guardar y entrar</button></div><div class="sub" id="rsMsg"></div></form></section>';
+    $("#rest").addEventListener("submit", function(ev){ ev.preventDefault();
+      if ($("#rsNueva").value!==$("#rsOtra").value){ $("#rsMsg").textContent="Las dos contraseñas no coinciden."; $("#rsMsg").style.color="var(--critico)"; return; }
+      fetch(PREFIJO+"/api/acceso/restablecer",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token, clave:$("#rsNueva").value}),credentials:"same-origin"})
+        .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||"No se pudo restablecer."); return j; }); })
+        .then(function(j){ if(j.usuario){ $("#quien").value=j.usuario.nombre||j.usuario.correo; try{ localStorage.setItem("iasima_quien", $("#quien").value); }catch(e){} } history.replaceState(null,"",location.pathname); msg("Contraseña guardada."); cargar(); })
+        .catch(function(e){ $("#rsMsg").textContent=e.message; $("#rsMsg").style.color="var(--critico)"; });
+    });
+  };
+  fetch(PREFIJO+"/api/acceso/restablecer?token="+encodeURIComponent(token),{credentials:"same-origin"})
+    .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||"Enlace inválido."); return j; }); })
+    .then(function(j){ fetch(PREFIJO+"/api/estado",{credentials:"same-origin"}).then(function(r){ return r.json(); }).then(function(e){ marcar(e.inquilino||(e.firma)); }).catch(function(){}); pintarForm(j.correo); })
+    .catch(function(e){ history.replaceState(null,"",location.pathname); cargar().then(function(){ var m=$("#cMsg"); if(m){ m.textContent=e.message; m.style.color="var(--critico)"; } }); });
+}
 (function arranque(){
+  var r = new URLSearchParams(location.search).get("r");
+  if(r) return restablecerContrasena(r);
   var t = new URLSearchParams(location.search).get("t");
   if(!t) return cargar();
   // enlace de acceso: se canjea una sola vez, queda la sesión en cookie y se limpia la URL

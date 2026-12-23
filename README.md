@@ -84,6 +84,12 @@ conservan; los contables con contraseña que ya existían quedan como administra
 `ADMIN_CORREO` ahora crea o asciende a un administrador. «Desactivar cuenta» (administrador) cierra la persona en
 todos los ambientes; «Quitar acceso aquí» (contable) solo en el actual.
 
+**¿Olvidó su contraseña?** En la pantalla de entrar (ambiente o firma) la persona pone su correo y recibe un
+enlace de 30 minutos, de un solo uso, para elegir una contraseña nueva; al usarlo se cierran sus sesiones
+anteriores y queda dentro. La respuesta es la misma exista o no el correo; máximo 3 pedidos por hora por cuenta;
+pedir otro anula el anterior. Necesita SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, opcional
+`REPORTE_DE`); sin SMTP la pantalla lo dice y la salida es la contraseña temporal del contador.
+
 **Entrada de la firma.** Con `FIRMA_NOMBRE` (más `FIRMA_COLOR`, `FIRMA_LOGO`), la raíz del dominio es de la firma:
 marca de la firma a la izquierda, pantalla de entrar y, ya adentro, los ambientes de la persona (con uno solo entra
 directo); cada ambiente vive en `/t/<id>/` con su propia marca, y el selector ofrece «← firma». Sin `FIRMA_NOMBRE`

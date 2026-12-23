@@ -51,6 +51,15 @@ CREATE TABLE IF NOT EXISTS invitaciones (
   creada_en  TEXT NOT NULL,
   creada_por TEXT
 );
+CREATE TABLE IF NOT EXISTS restablecimientos (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  cuenta_id  INTEGER NOT NULL REFERENCES cuentas(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  vence      TEXT NOT NULL,
+  usado_en   TEXT,
+  creado_en  TEXT NOT NULL,
+  ip         TEXT
+);
 CREATE TABLE IF NOT EXISTS tokens_api (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   cuenta_id  INTEGER NOT NULL REFERENCES cuentas(id),
@@ -238,6 +247,40 @@ export class Directorio {
     if (!u || !u.activo) return null;
     this.#correr("UPDATE invitaciones SET usada_en=? WHERE id=?", this.#ahora(), inv.id);
     return u;
+  }
+
+  // --- recuperar contraseña: enlace de 30 minutos al correo de la cuenta; al usarlo se define una contraseña nueva,
+  // se cierran todas las sesiones anteriores y la persona queda dentro. Cada enlace sirve una vez; pedir otro anula los
+  // anteriores. Por cuenta, máximo 3 pedidos por hora (el que recibe el correo no nota nada; el que lo abusa, sí).
+  crearRestablecimiento(cuentaId, tokenHash, { minutos = 30, ip = null } = {}) {
+    const u = this.cuenta(cuentaId);
+    if (!u || !u.activo) throw new Error("Cuenta inexistente o inactiva.");
+    const hace1h = new Date(Date.now() - 3600e3).toISOString();
+    const recientes = this.#uno("SELECT COUNT(*) n FROM restablecimientos WHERE cuenta_id=? AND creado_en>?", cuentaId, hace1h).n;
+    if (recientes >= 3) throw new Error("Demasiados pedidos: espere una hora.");
+    this.#correr("UPDATE restablecimientos SET usado_en=COALESCE(usado_en, ?) WHERE cuenta_id=? AND usado_en IS NULL", this.#ahora(), cuentaId);
+    const vence = new Date(Date.now() + minutos * 60e3).toISOString();
+    this.#correr("INSERT INTO restablecimientos (cuenta_id, token_hash, vence, creado_en, ip) VALUES (?,?,?,?,?)", cuentaId, tokenHash, vence, this.#ahora(), ip);
+    this.auditar(u.correo, "pedir-restablecer", "cuenta", cuentaId, { vence, ip });
+    return vence;
+  }
+  // ¿El enlace sirve? (para mostrar el formulario sin gastarlo)
+  restablecimientoVigente(tokenHash) {
+    const r = this.#uno("SELECT * FROM restablecimientos WHERE token_hash=?", tokenHash);
+    if (!r || r.usado_en || r.vence < this.#ahora()) return null;
+    const u = this.cuenta(r.cuenta_id);
+    return u && u.activo ? { correo: u.correo, nombre: u.nombre } : null;
+  }
+  restablecerClave(tokenHash, clave, { ip = null } = {}) {
+    const r = this.#uno("SELECT * FROM restablecimientos WHERE token_hash=?", tokenHash);
+    if (!r || r.usado_en || r.vence < this.#ahora()) throw new Error("El enlace no es válido, ya se usó o venció. Pida uno nuevo.");
+    const u = this.cuenta(r.cuenta_id);
+    if (!u || !u.activo) throw new Error("La cuenta no está activa.");
+    this.ponerClave(u.id, clave, { temporal: false, quien: `${u.correo} (restablecer)` });
+    this.#correr("UPDATE restablecimientos SET usado_en=? WHERE id=?", this.#ahora(), r.id);
+    this.cerrarSesionesDe(u.id);
+    this.auditar(u.correo, "restablecer-clave", "cuenta", u.id, { ip });
+    return this.cuenta(u.id);
   }
 
   // --- tokens personales (plugin y API): uno sirve en todos los ambientes donde la persona tenga acceso
