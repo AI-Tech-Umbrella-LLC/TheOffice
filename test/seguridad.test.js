@@ -82,6 +82,7 @@ test("Intentos, JSON, origen y cabeceras", async () => {
 
 test("Avisos al arrancar y limitador", () => {
   assert.match(avisosDeArranque({}).join(), /SERVICIO_TOKEN/);
+  assert.deepEqual(avisosDeArranque({}, { conUsuarios: true }), [], "con contables con contraseña lo remoto entra con ellos: no hay aviso");
   assert.match(avisosDeArranque({ SERVICIO_TOKEN: "corto" }).join(), /menos de 24/);
   assert.match(avisosDeArranque({ SERVICIO_TOKEN: TOKEN, ODOO_USER: "admin", PERMITIR_ESCRITURA_ASIENTOS: "si" }).join(), /usuario admin/);
   assert.deepEqual(avisosDeArranque({ SERVICIO_TOKEN: TOKEN, ODOO_USER: "oficina@iasima.cr", PERMITIR_ESCRITURA_ASIENTOS: "si" }), []);

@@ -31,7 +31,10 @@
 - **Entrada y archivo del plugin** (rama `fix/entrada-primera-vez`): la pantalla de entrada mostraba el bloque «Primera
   vez» siempre (no leía `conClaves` del 401); ahora solo cuando el servidor dice que no hay contables con contraseña.
   `POST /api/usuarios/:id/plugin`: un contable con sesión emite el token de otro contable y descarga su
-  `oficina-hacienda.json`; el propio también se descarga al crear el token. 170 pruebas.
+  `oficina-hacienda.json`; el propio también se descarga al crear el token. 170 pruebas. *En `main` (PR #27).*
+- **Balance en .xlsx y aviso de arranque** (rama `feat/balance-xlsx-y-avisos`): el carril alterno de EEFF acepta el
+  libro de Excel directo (encabezados en cualquier fila); el aviso «Sin SERVICIO_TOKEN: acceso remoto bloqueado» ya
+  no sale cuando hay contables con contraseña (era falso en producción). 171 pruebas.
 
 ## Estado anterior (18-dic-2026)
 

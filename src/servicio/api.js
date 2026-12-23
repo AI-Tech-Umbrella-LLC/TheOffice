@@ -414,7 +414,7 @@ export function crearApi(opciones) {
       return { ok: true, corridaId, id: resumen?.eeff || null, eeff: d ? eeffSrv.resumen(d) : null, totales: resultado.totales, alertas: resultado.alertas };
     } catch (e) { return error(502, e.message); }
   });
-  ruta("POST", "/api/eeff/importar", (q, p, cuerpo, quien, ctx) => { const r = eeffSrv.importarBalance({ db: ctx.db, texto: cuerpo.texto, compania: cuerpo.compania, corte: cuerpo.corte, comparativo: cuerpo.comparativo || null, resultados: cuerpo.resultados || "por_periodo", quien, probar: cuerpo.probar === true }); return r.error ? error(400, r.error) : r; });
+  ruta("POST", "/api/eeff/importar", (q, p, cuerpo, quien, ctx) => { const r = eeffSrv.importarBalance({ db: ctx.db, texto: cuerpo.texto, archivo: cuerpo.archivo || null, compania: cuerpo.compania, corte: cuerpo.corte, comparativo: cuerpo.comparativo || null, resultados: cuerpo.resultados || "por_periodo", quien, probar: cuerpo.probar === true }); return r.error ? error(400, r.error) : r; });
   ruta("GET", "/api/eeff/:id", (q, p, c, quien, ctx) => { const d = ctx.db.eeff(Number(p.id)); return d ? { ...eeffSrv.resumen(d), paquete: d.paquete } : error(404, "No existe ese paquete."); });
   ruta("POST", "/api/eeff/:id/revisar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.revisarEeff(Number(p.id), quien, cuerpo.nota || null) }));
   ruta("POST", "/api/eeff/:id/borrar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.borrarEeff(Number(p.id), quien) }));

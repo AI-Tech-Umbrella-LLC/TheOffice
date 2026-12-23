@@ -219,3 +219,21 @@ test("Carril alterno: un balance de comprobación en CSV (cliente fuera de Odoo,
   assert.equal(importarBalance({ db, texto: "codigo;nombre;tipo;saldo_corte\n1;Caja;rarísimo;10", compania: "X", corte: "2026-09", quien: "v", probar: true }).errores.length, 1);
   assert.match(importarBalance({ db, texto, compania: "", corte: "2026-09", quien: "v" }).error, /nombre/);
 });
+
+test("Carril alterno desde .xlsx: la misma tabla en un libro de Excel (encabezados en cualquier fila, acentos y mayúsculas) importa igual que el CSV", async () => {
+  const { importarBalance } = await import("../src/servicio/eeff.js");
+  const { crearXLSX } = await import("../src/lib/xlsx.js");
+  const db = new BaseDeDatos(":memory:");
+  const filas = [["Balance de comprobación — Cliente Excel", "", "", "", "", ""], [], ["Código", "Nombre", "Tipo", "Saldo corte", "Saldo comparativo", "Saldo inicio"],
+    ["1.01", "Caja", "Efectivo", 1000, 800, 500], ["3.01", "Capital", "Patrimonio", -700, -700, -500], ["4.01", "Ventas", "Ingresos", -500, -200, -100], ["5.01", "Gastos", "Gastos", 200, 100, 100]];
+  const xlsx = crearXLSX([{ nombre: "Balance", filas }], { titulo: "prueba" });
+  const archivo = { nombre: "balance.xlsx", base64: Buffer.from(xlsx).toString("base64") };
+  const p = importarBalance({ db, archivo, compania: "Cliente Excel", corte: "2026-09", quien: "victor", probar: true });
+  assert.ok(p.ok, p.error); assert.equal(p.cuentas, 4); assert.equal(p.sumaCorte, 0); assert.deepEqual(p.errores, []);
+  assert.equal(p.vista[0].tipo, "asset_cash"); assert.equal(p.vista[2].tipo, "income");
+  const r = importarBalance({ db, archivo, compania: "Cliente Excel", corte: "2026-09", quien: "victor" });
+  assert.ok(r.ok, r.error);
+  const paq = db.eeff(r.id).paquete;
+  assert.equal(paq.estados.eri.actual.utilidadNeta, 300); assert.equal(paq.estados.esf.actual.activo, 1000);
+  assert.match(importarBalance({ db, archivo: { nombre: "x.xlsx", base64: Buffer.from(crearXLSX([{ nombre: "H", filas: [["a", "b"], [1, 2]] }], {})).toString("base64") }, compania: "X", corte: "2026-09", quien: "v", probar: true }).error, /encabezados/);
+});
