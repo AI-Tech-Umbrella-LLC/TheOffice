@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cargarEnv } from "../odoo.js";
 import { BaseDeDatos } from "./db.js";
+import { Directorio } from "./directorio.js";
 import { Corridas } from "./corridas.js";
 import { Programador } from "./programador.js";
 import { crearApi } from "./api.js";
