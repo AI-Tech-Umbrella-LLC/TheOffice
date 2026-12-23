@@ -44,7 +44,8 @@
   ambiente respetan el acceso («Sin acceso» con los suyos si llega por URL); un token del plugin vale en todos los
   ambientes de su dueño; al crear un ambiente entran administradores y contables. Migración automática una sola vez
   desde la tabla `usuarios` de cada ambiente (contraseñas y tokens conservados; los contables con contraseña de hoy
-  quedan administradores). 173 pruebas; smoke test de la UI con Playwright.
+  quedan administradores). **Entrada de la firma** en la raíz con `FIRMA_NOMBRE` («Oficina · AI Tech Umbrella»):
+  entrar y elegir ambiente; cada ambiente en `/t/<id>/` con su marca. 175 pruebas; smoke tests de la UI con Playwright.
 
 ## Estado anterior (18-dic-2026)
 

@@ -1506,6 +1506,33 @@ function tabla(cab, filas){
 
 /* ---------- carga y eventos ---------- */
 function cargar(){
+  if (!PREFIJO) {
+    // raíz del dominio: en modo firma la entrada es de la firma (entrar y elegir ambiente); si no, sigue como siempre
+    return api("/api/estado").then(function(e){
+      if (e && e.firma) return pintarFirma(e);
+      return cargarAmbiente();
+    }).catch(function(e){
+      if (e.entrar) return pedirEntrada(e.inquilino, e.smtp, e.conClaves);
+      if (e.sinAcceso) return sinAcceso(e);
+      return cargarAmbiente();
+    });
+  }
+  return cargarAmbiente();
+}
+// La entrada de la firma: marca de la firma a la izquierda, los ambientes de la persona (uno solo → directo), Salir.
+function pintarFirma(e){
+  S.estado=e; marcar(e.firma); $("#vivo").hidden=true; $("#app").classList.add("fuera"); $("#titulo").textContent=""; $("#subtitulo").textContent="";
+  var u=e.usuario||{}, amb=e.ambientes||[];
+  if (u.claveTemporal) return pedirClaveNueva(e.firma, true);
+  if (amb.length===1 && !sessionStorage.getItem("oficina_quedarse")) { location.href = amb[0].prefijo + "/"; return; }
+  $("#vista").innerHTML='<section style="max-width:620px;margin:40px auto"><h2>Hola, '+esc(u.nombre||u.correo)+'</h2>'+
+    '<div class="sub">'+(amb.length?'Elija el ambiente en el que va a trabajar.':'Su cuenta todavía no tiene ningún ambiente asignado: pídaselo a un administrador.')+(u.administrador?' <span class="est ok">administrador</span>':'')+'</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-top:16px">'+amb.map(function(a){ return '<a href="'+esc(a.prefijo)+'/" class="tile" style="display:block;text-decoration:none;border-left:4px solid '+esc(a.color||"var(--sello)")+'"><div style="font:700 17px var(--m)">'+esc(a.nombre)+'</div><div class="sub" style="margin-top:4px">'+esc(a.rol)+' · '+esc(a.prefijo)+'/</div></a>'; }).join("")+'</div>'+
+    '<div class="fila" style="margin-top:22px;gap:8px"><button class="b gh" id="fiClave">Contraseña</button><button class="b gh" id="fiSalir">Salir</button></div></section>';
+  $("#fiSalir").addEventListener("click", function(){ sessionStorage.removeItem("oficina_quedarse"); fetch("/api/salir",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",credentials:"same-origin"}).then(function(){ location.reload(); }); });
+  $("#fiClave").addEventListener("click", function(){ pedirClaveNueva(e.firma, false); });
+}
+function cargarAmbiente(){
   return Promise.all([api("/api/estado"), api("/api/companias")]).then(function(r){
     S.estado=r[0]; S.companias=r[1]; $("#app").classList.remove("fuera");
     // Mejora 3 del log: con sesión (enlace de acceso), «Soy» es la persona que entró; no se escribe a mano.
@@ -1813,6 +1840,7 @@ $("#salir").addEventListener("click", function(){
 $("#ambiente").addEventListener("change", function(){
   var id=this.value; if(!id) return;
   if (id==="__nuevo"){ this.value = (S.estado&&S.estado.inquilino&&S.estado.inquilino.id)||""; S.vista="ambientes"; pintar(); return; }
+  if (id==="__firma"){ sessionStorage.setItem("oficina_quedarse","1"); location.href="/"; return; }
   api("/api/ambientes/"+encodeURIComponent(id)+"/cambiar",{}).then(function(j){ location.href = (j.prefijo||"") + "/"; }).catch(function(e){ msg(e.message,true); });
 });
 function pintarSelectorAmbiente(){
@@ -1820,8 +1848,8 @@ function pintarSelectorAmbiente(){
   var receptor = S.estado.usuario && S.estado.usuario.rol==="receptor";
   if (receptor){ sel.style.display="none"; return; }
   api("/api/ambientes").then(function(j){
-    var lista=j.ambientes||[]; if (lista.length<2 && !j.sePuedenAgregar){ sel.style.display="none"; return; }
-    sel.innerHTML = lista.map(function(a){ return '<option value="'+esc(a.id)+'"'+(a.actual?' selected':'')+'>'+esc(a.nombre)+'</option>'; }).join("")+(j.sePuedenAgregar?'<option value="__nuevo">+ Agregar ambiente…</option>':'');
+    var lista=j.ambientes||[]; if (lista.length<2 && !j.sePuedenAgregar && !j.firma){ sel.style.display="none"; return; }
+    sel.innerHTML = lista.map(function(a){ return '<option value="'+esc(a.id)+'"'+(a.actual?' selected':'')+'>'+esc(a.nombre)+'</option>'; }).join("")+(j.sePuedenAgregar?'<option value="__nuevo">+ Agregar ambiente…</option>':'')+(j.firma?'<option value="__firma">← '+esc(j.firma.nombre)+'</option>':'');
     sel.style.display="";
   }).catch(function(){ sel.style.display="none"; });
 }

@@ -22,6 +22,10 @@ const cfg = { ...cargarEnv(existsSync(rutaEnv) ? readFileSync(rutaEnv, "utf8") :
 const log = m => console.log(`  ${new Date().toLocaleTimeString("es-CR", { hour12: false })}  ${m}`);
 
 const inquilinos = cargarInquilinos(cfg, RAIZ);
+// Entrada de la firma en la raíz (FIRMA_NOMBRE, FIRMA_COLOR, FIRMA_LOGO): la raíz del dominio es de la firma (entrar y
+// elegir ambiente); cada ambiente vive en /t/<id>/ con su marca. Sin FIRMA_NOMBRE todo sigue como antes.
+const firma = cfg.FIRMA_NOMBRE ? { nombre: String(cfg.FIRMA_NOMBRE).trim(), color: cfg.FIRMA_COLOR || null, logo: cfg.FIRMA_LOGO || null } : null;
+if (firma) for (const i of inquilinos) i.unico = false;
 // Directorio central de personas: una cuenta por persona para todos los ambientes. Vive en inquilinos/ (el volumen).
 const directorio = new Directorio(cfg.DIRECTORIO ? resolve(RAIZ, cfg.DIRECTORIO) : join(RAIZ, "inquilinos", "directorio.db"));
 function crearContexto(inq, varios) {
@@ -62,7 +66,7 @@ function agregarAmbiente(inq) {
   log(`ambiente agregado: ${inq.nombre} (${inq.id}) → ${inq.cfg.ODOO_URL} · base ${inq.cfg.ODOO_DB}`);
   return ctx;
 }
-const api = crearApi({ contextos, raizProyecto: RAIZ, log, agregarAmbiente, directorio });
+const api = crearApi({ contextos, raizProyecto: RAIZ, log, agregarAmbiente, directorio, firma });
 import("./seguridad.js").then(({ avisosDeArranque }) => {
   for (const x of contextos) for (const a of avisosDeArranque(x.cfg, { conUsuarios: directorio.hayContableConClave() })) console.log(`  ⚠ ${x.inquilino.id}: ${a}`);
 });

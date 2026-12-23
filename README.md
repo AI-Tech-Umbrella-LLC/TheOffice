@@ -84,6 +84,13 @@ conservan; los contables con contraseña que ya existían quedan como administra
 `ADMIN_CORREO` ahora crea o asciende a un administrador. «Desactivar cuenta» (administrador) cierra la persona en
 todos los ambientes; «Quitar acceso aquí» (contable) solo en el actual.
 
+**Entrada de la firma.** Con `FIRMA_NOMBRE` (más `FIRMA_COLOR`, `FIRMA_LOGO`), la raíz del dominio es de la firma:
+marca de la firma a la izquierda, pantalla de entrar y, ya adentro, los ambientes de la persona (con uno solo entra
+directo); cada ambiente vive en `/t/<id>/` con su propia marca, y el selector ofrece «← firma». Sin `FIRMA_NOMBRE`
+un ambiente único se sigue sirviendo en la raíz (y `<ID>_DOMINIO` lo amarra a un dominio). En producción:
+`FIRMA_NOMBRE=AI Tech Umbrella`, sin `IASIMA_DOMINIO`; la Oficina IASIMA queda en
+`https://oficina.aitechumbrella.com/t/iasima/` (esa es la `url` del `oficina-hacienda.json` del plugin).
+
 **Roles.** Un **receptor** (el correo que recibe las facturas en el buzón) entra con su enlace y ve solo lo suyo:
 sus compañías, sus casos (y puede marcarlos resueltos, firmados con su nombre) y los avisos aprobados o enviados
 dirigidos a él; nada de propuestas, corridas, Director ni oficina 2D. Un **contable** ve y hace todo. El token de

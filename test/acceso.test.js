@@ -284,3 +284,42 @@ test("Ambientes: se agrega un Odoo desde la app (probado antes de guardar), el s
     assert.equal((await llamar("/t/iasima/api/estado", { cookie: sesion })).status, 401, "la sesión ya no existe");
   } finally { srv.close(); odooFalso.close(); }
 });
+
+test("Entrada de la firma: con FIRMA_NOMBRE la raíz es de la firma (entrar, ver los ambientes propios), aun con un solo ambiente; los ambientes van en /t/<id>/ con la misma sesión", async () => {
+  const raiz = proyectoTemporal();
+  const cfg = { ODOO_SIMULADO: "test/simulado/instancia.json", ALERTA_REFERENCIA: "ultimo-correo" };
+  const ctxDe = (id, nombre) => { const db = new BaseDeDatos(":memory:"); return { inquilino: { id, nombre, color: null, logo: null, dominio: null, unico: false, cfg, origen: "entorno" }, db, corridas: new Corridas({ db, cfg, raiz, raizProyecto: raiz }), programador: null, director: null, cfg, raiz }; };
+  const contextos = [ctxDe("iasima", "IASIMA")];
+  const directorio = new Directorio(":memory:");
+  const admin = directorio.crearCuenta({ correo: "david@firma.cr", nombre: "David", administrador: true, quien: "p" }); directorio.ponerClave(admin.id, "clave-de-david-1");
+  const ana = directorio.crearCuenta({ correo: "ana@firma.cr", nombre: "Ana", quien: "p" }); directorio.ponerClave(ana.id, "clave-de-ana-123");
+  const srv = crearApi({ contextos, raizProyecto: raiz, directorio, firma: { nombre: "AI Tech Umbrella", color: "#112233" } });
+  await new Promise(ok => srv.listen(0, ok));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const llamar = (p, { metodo = "GET", cuerpo, cookie } = {}) => fetch(base + p, { method: metodo, headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+  try {
+    // la raíz no es IASIMA aunque sea el único ambiente: pide entrar con la marca de la firma
+    const sin = await llamar("/api/estado");
+    assert.equal(sin.status, 401); const j0 = await sin.json(); assert.equal(j0.entrar, true); assert.equal(j0.firma, true); assert.equal(j0.inquilino.nombre, "AI Tech Umbrella");
+    assert.equal((await llamar("/")).status, 200, "la app se sirve en la raíz");
+    assert.equal((await llamar("/api/companias")).status, 401, "nada de un ambiente se contesta en la raíz sin entrar");
+    // entrar en la raíz → sesión única; el estado de la raíz trae la firma y los ambientes de la persona
+    const entrar = await llamar("/api/acceso/clave", { metodo: "POST", cuerpo: { correo: "david@firma.cr", clave: "clave-de-david-1" } });
+    assert.equal(entrar.status, 200); const sesion = entrar.headers.get("set-cookie").split(";")[0]; assert.match(sesion, /^sesion_oficina=/);
+    const est = await (await llamar("/api/estado", { cookie: sesion })).json();
+    assert.equal(est.firma.nombre, "AI Tech Umbrella"); assert.equal(est.usuario.administrador, true); assert.deepEqual(est.ambientes.map(a => a.prefijo), ["/t/iasima"]);
+    assert.equal((await llamar("/api/companias", { cookie: sesion })).status, 404, "en la raíz no hay ambiente: lo demás va en /t/<id>/");
+    // la misma cookie sirve dentro del ambiente, y el selector ofrece volver a la firma
+    const dentro = await (await llamar("/t/iasima/api/estado", { cookie: sesion })).json();
+    assert.equal(dentro.inquilino.id, "iasima"); assert.equal(dentro.usuario.correo, "david@firma.cr");
+    assert.equal((await (await llamar("/t/iasima/api/ambientes", { cookie: sesion })).json()).firma.nombre, "AI Tech Umbrella");
+    // Ana sin ambientes: entra a la firma y ve la lista vacía; el ambiente le dice que no tiene acceso
+    const ea = await llamar("/api/acceso/clave", { metodo: "POST", cuerpo: { correo: "ana@firma.cr", clave: "clave-de-ana-123" } });
+    const sesionAna = ea.headers.get("set-cookie").split(";")[0];
+    assert.deepEqual((await (await llamar("/api/estado", { cookie: sesionAna })).json()).ambientes, []);
+    assert.equal((await llamar("/t/iasima/api/estado", { cookie: sesionAna })).status, 403);
+    // salir en la raíz cierra la sesión para todo
+    assert.equal((await llamar("/api/salir", { metodo: "POST", cuerpo: {}, cookie: sesion })).status, 200);
+    assert.equal((await llamar("/t/iasima/api/estado", { cookie: sesion })).status, 401);
+  } finally { srv.close(); }
+});

@@ -39,7 +39,7 @@ import { canonizarCorreo, dominiosEquivalentes } from "../lib/correo.js";
 // Un contexto por inquilino: { inquilino, db, corridas, programador, director, cfg, raiz }.
 // Por compatibilidad también se acepta un solo contexto suelto (un inquilino "iasima").
 export function crearApi(opciones) {
-  const { contextos, raizProyecto, log = () => {}, agregarAmbiente = null, directorio: dirDado = null } = normalizar(opciones);
+  const { contextos, raizProyecto, log = () => {}, agregarAmbiente = null, directorio: dirDado = null, firma = null } = normalizar(opciones);
   // El directorio central de personas (cuentas, contraseñas, tokens, membresías por ambiente). En las pruebas,
   // si no viene uno, se usa uno en memoria.
   const directorio = dirDado || new Directorio(":memory:");
@@ -639,7 +639,7 @@ export function crearApi(opciones) {
     odoo: { url: i.cfg.ODOO_SIMULADO ? `simulado: ${i.cfg.ODOO_SIMULADO}` : (i.cfg.ODOO_URL || null), db: i.cfg.ODOO_DB || null, usuario: i.cfg.ODOO_USER || null }, creadoPor: i.creadoPor || null, creadoEn: i.creadoEn || null });
   // Solo los ambientes a los que la persona tiene acceso (un administrador: todos). Con el token del servicio: todos.
   const ambientesVisibles = ctx => { if (!ctx.usuario) return inquilinos(); const ok = new Set(directorio.ambientesDe(ctx.usuario, inquilinos().map(i => i.id)).map(a => a.inquilino)); return inquilinos().filter(i => ok.has(i.id)); };
-  ruta("GET", "/api/ambientes", (q, p, c, quien, ctx) => ({ ambientes: ambientesVisibles(ctx).map(i => describirAmbiente(i, ctx)), sePuedenAgregar: Boolean(agregarAmbiente) && (!ctx.usuario || esAdmin(ctx)) }), AMBOS);
+  ruta("GET", "/api/ambientes", (q, p, c, quien, ctx) => ({ ambientes: ambientesVisibles(ctx).map(i => describirAmbiente(i, ctx)), sePuedenAgregar: Boolean(agregarAmbiente) && (!ctx.usuario || esAdmin(ctx)), firma: firma ? { nombre: firma.nombre } : null }), AMBOS);
   // Probar una conexión antes de guardarla: entra a Odoo y cuenta compañías. Nunca guarda nada.
   const probarOdoo = async a => {
     const odoo = new Odoo({ url: a.odooUrl, db: a.odooDb, user: a.odooUser, password: a.odooPassword, timeoutMs: 30_000, reintentos: 0 });
@@ -699,15 +699,66 @@ export function crearApi(opciones) {
   // lista de inquilinos (para el selector cuando hay varios y ninguno se puede deducir)
   const listaInquilinos = () => inquilinos().map(i => ({ ...marcaDe(i), prefijo: `/t/${i.id}` }));
 
-  // --- el servidor
+  // --- la entrada de la firma (raíz del dominio en modo firma): entrar, ver los ambientes propios, salir.
+  // Solo habla con el directorio; nada de un ambiente en particular. Si la persona tiene un solo ambiente, la app la
+  // manda directo a él.
   const intentos = new Limitador({ maximo: 10, ventanaMs: 15 * 60 * 1000 });
+  const marcaFirma = () => ({ id: "firma", nombre: firma.nombre, color: firma.color || null, logo: firma.logo || null, dominio: null, firma: true });
+  async function entradaFirma(req, res, url, { remota, ip }) {
+    const pathname = url.pathname;
+    const algunToken = contextos.some(c => c.cfg.SERVICIO_TOKEN);
+    if (remota && !algunToken && !directorio.hayContableConClave()) return responder(res, 403, { error: "Esta oficina no acepta conexiones remotas todavía: configure SERVICIO_TOKEN en el servicio para crear el primer usuario." });
+    if (!pathname.startsWith("/api/")) return estatico(res, raizProyecto, pathname);
+    if (req.method === "POST" && !esJSON(req)) return responder(res, 415, { error: "Las peticiones tienen que ser JSON." });
+    if (req.method === "POST" && origenAjeno(req)) return responder(res, 403, { error: "Origen no permitido." });
+    const nombreSesion = "sesion_oficina", seguro = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+    const todos = inquilinos().map(i => i.id);
+    const ambientesDe = u => directorio.ambientesDe(u, todos).map(a => { const i = inquilinos().find(x => x.id === a.inquilino); return { id: a.inquilino, nombre: i?.nombre || a.inquilino, color: i?.color || null, prefijo: `/t/${a.inquilino}`, rol: a.rol }; });
+    const vista = u => ({ correo: u.correo, nombre: u.nombre, administrador: Boolean(u.administrador), claveTemporal: Boolean(u.clave_temporal), rol: u.administrador ? "contable" : null, ambientes: ambientesDe(u) });
+    const abrir = (u, con) => { const id = randomBytes(24).toString("base64url"); directorio.crearSesion(hash(id), u.id); directorio.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "cuenta", u.id, { con, desde: "firma" }); res.setHeader("Set-Cookie", `${nombreSesion}=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${seguro}`); };
+    const entradas = ["/api/acceso/entrar", "/api/acceso/clave"];
+    if (req.method === "POST" && entradas.includes(pathname) && intentos.bloqueado(ip)) return responder(res, 429, { error: "Demasiados intentos. Espere 15 minutos." });
+    if (pathname === "/api/acceso/clave" && req.method === "POST") {
+      const cuerpo = await leerCuerpo(req);
+      const u = directorio.verificarClave(cuerpo.correo, cuerpo.clave);
+      if (!u) { intentos.fallo(ip); log(`Contraseña incorrecta desde ${ip} (firma)`); return responder(res, 401, { error: "Correo o contraseña incorrectos." }); }
+      intentos.limpiar(ip); abrir(u, "contraseña");
+      return responder(res, 200, { ok: true, usuario: vista(u) });
+    }
+    if (pathname === "/api/acceso/entrar" && req.method === "POST") {
+      const cuerpo = await leerCuerpo(req);
+      const u = directorio.canjearInvitacion(hash(String(cuerpo.token || "")));
+      if (!u) { intentos.fallo(ip); return responder(res, 401, { error: "El enlace no es válido, ya se usó o venció. Pida uno nuevo." }); }
+      abrir(u, "enlace");
+      return responder(res, 200, { ok: true, usuario: vista(u) });
+    }
+    if ((pathname === "/api/salir" || pathname === "/api/acceso/salir") && req.method === "POST") {
+      directorio.cerrarSesion(hash(cookie(req, nombreSesion)));
+      res.setHeader("Set-Cookie", `${nombreSesion}=; Path=/; HttpOnly; Max-Age=0`);
+      return responder(res, 200, { ok: true });
+    }
+    const u = directorio.cuentaDeSesion(hash(cookie(req, nombreSesion)));
+    if (pathname === "/api/acceso/cambiar-clave" && req.method === "POST") {
+      if (!u) return responder(res, 400, { error: "Entre con su correo y contraseña para cambiarla." });
+      const cuerpo = await leerCuerpo(req);
+      try { directorio.cambiarClave(u.id, cuerpo.actual, cuerpo.nueva, u.correo); } catch (e) { return responder(res, 400, { error: e.message }); }
+      directorio.cerrarSesionesDe(u.id, { excepto: hash(cookie(req, nombreSesion)) });
+      return responder(res, 200, { ok: true });
+    }
+    if (!u) return responder(res, 401, { error: "Hace falta entrar.", entrar: true, inquilino: marcaFirma(), prefijo: "", smtp: false, conClaves: directorio.hayContableConClave(), firma: true });
+    if (pathname === "/api/estado" || pathname === "/api/firma") return responder(res, 200, { firma: marcaFirma(), inquilino: marcaFirma(), prefijo: "", usuario: vista(u), ambientes: ambientesDe(u), inquilinos: todos.length, ahora: new Date().toISOString() });
+    return responder(res, 404, { error: "En la entrada de la firma solo se entra y se elige el ambiente: /t/<id>/api/… para lo demás.", firma: true });
+  }
+
+  // --- el servidor
   const servidor = createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const q = Object.fromEntries(url.searchParams);
     const remota = esRemota(req), ip = ipDe(req);
     try {
       if (url.pathname === "/api/inquilinos") return responder(res, 200, listaInquilinos());
-      const r0 = resolverInquilino(inquilinos(), { host: req.headers.host || "", pathname: url.pathname });
+      const r0 = resolverInquilino(inquilinos(), { host: req.headers.host || "", pathname: url.pathname, firma: Boolean(firma) });
+      if (!r0 && firma) return entradaFirma(req, res, url, { remota, ip });
       if (!r0) {
         // varios inquilinos y la URL no dice cuál: la app muestra el selector
         if (url.pathname.startsWith("/api/")) return responder(res, 404, { error: "Indique el inquilino: /t/<id>/api/…", inquilinos: listaInquilinos() });
@@ -905,7 +956,7 @@ function estatico(res, raizProyecto, pathname) {
 }
 
 function normalizar(o) {
-  if (o.contextos) return { contextos: o.contextos, raizProyecto: o.raizProyecto, log: o.log, agregarAmbiente: o.agregarAmbiente || null, directorio: o.directorio || null };
+  if (o.contextos) return { contextos: o.contextos, raizProyecto: o.raizProyecto, log: o.log, agregarAmbiente: o.agregarAmbiente || null, directorio: o.directorio || null, firma: o.firma || null };
   const inquilino = o.inquilino || { id: "iasima", nombre: "IASIMA", color: null, logo: null, dominio: null, unico: true };
   return { contextos: [{ inquilino, db: o.db, corridas: o.corridas, programador: o.programador || null, director: o.director || null, cfg: o.cfg, raiz: o.raiz }],
     raizProyecto: o.raizProyecto || o.raiz, log: o.log, directorio: o.directorio || null };
