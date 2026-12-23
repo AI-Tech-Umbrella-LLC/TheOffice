@@ -72,8 +72,19 @@ Por chat: «prepará los estados NIIF de la compañía 7 al 2026-09» → `corre
 paquete queda en la pestaña Estados NIIF, donde una persona lo revisa, completa la ficha y descarga el libro. «Cómo
 quedaron los estados NIIF» → `hallazgos` con `agente: eeff` (totales, alertas, paquetes preparados con sus controles).
 
+## Flujo de efectivo: intereses e impuesto pagados por separado (NIC 7 §31–35)
+
+Dentro de operación el flujo va: utilidad neta + gasto por impuesto a las ganancias + gastos por intereses +
+depreciación ± capital de trabajo = **efectivo generado por las operaciones**; luego **intereses pagados** y
+**impuesto a las ganancias pagado** como líneas propias, y el neto de operación. Pagado = gasto del período − lo
+que quedó acumulado por pagar (variación de los rubros `interesesPorPagar` e `impuestoRentaPorPagar`). Para que
+funcione, las cuentas tienen que caer en los rubros correctos: en gastos, «intereses» → `intereses` (los demás
+financieros → `gastosFinancieros`); en pasivos corrientes, «intereses por pagar» → `interesesPorPagar`,
+«impuesto sobre la renta por pagar» → `impuestoRentaPorPagar`, y IVA, retenciones, municipales → `impuestosPorPagar`
+(capital de trabajo). Si el plan del cliente nombra distinto, la ficha lo arregla con `rubros`. Los pagos parciales y
+retenciones a favor (activos por impuestos) siguen en capital de trabajo.
+
 ## Pendiente para versiones siguientes
 
 - Imagen (logo) en la portada: el escritor xlsx aún no incrusta imágenes.
-- Flujo de efectivo con intereses e impuesto pagados por separado (NIC 7 §31–35) cuando se tengan las cuentas identificadas.
 - Calendario de pagos por préstamo (hoy la porción corriente se da como monto en la ficha).

@@ -15,7 +15,8 @@ import { r2 } from "./contable.js";
 import { sumarMeses } from "./meses.js";
 
 // --- Rubros NIIF: cada uno con su estado, su sección, su signo de presentación y su papel en el flujo ---
-//   efe: ct = capital de trabajo (operación), inv = inversión, fin = financiamiento, efe = efectivo, res = resultado
+//   efe: ct = capital de trabajo (operación), int = intereses por pagar e imp = impuesto a las ganancias por pagar (se
+//   presentan como intereses e impuesto pagados, NIC 7 §31–35), inv = inversión, fin = financiamiento, efe = efectivo, res = resultado
 export const RUBROS = [
   { id: "efectivo", nombre: "Efectivo y equivalentes de efectivo", estado: "esf", seccion: "activoCorriente", efe: "efe", norma: "NIC 7" },
   { id: "cxcComerciales", nombre: "Cuentas por cobrar comerciales", estado: "esf", seccion: "activoCorriente", efe: "ct", norma: "NIIF 9, NIIF 7" },
@@ -37,7 +38,9 @@ export const RUBROS = [
   { id: "obligacionesCorrientes", nombre: "Obligaciones financieras corrientes", estado: "esf", seccion: "pasivoCorriente", efe: "fin", norma: "NIIF 9, NIIF 7" },
   { id: "porcionCorrienteLP", nombre: "Porción corriente de obligaciones a largo plazo", estado: "esf", seccion: "pasivoCorriente", efe: "fin", norma: "NIC 1, NIIF 7", derivado: true },
   { id: "arrendamientosCorrientes", nombre: "Pasivos por arrendamiento corrientes", estado: "esf", seccion: "pasivoCorriente", efe: "fin", norma: "NIIF 16" },
-  { id: "impuestosPorPagar", nombre: "Pasivos por impuestos corrientes", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 12" },
+  { id: "interesesPorPagar", nombre: "Intereses por pagar", estado: "esf", seccion: "pasivoCorriente", efe: "int", norma: "NIIF 9, NIC 7" },
+  { id: "impuestoRentaPorPagar", nombre: "Impuesto a las ganancias por pagar", estado: "esf", seccion: "pasivoCorriente", efe: "imp", norma: "NIC 12, NIC 7" },
+  { id: "impuestosPorPagar", nombre: "Otros impuestos por pagar", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 1" },
   { id: "beneficiosEmpleados", nombre: "Beneficios a empleados por pagar", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 19" },
   { id: "provisiones", nombre: "Provisiones", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 37" },
   { id: "otrasCxp", nombre: "Otras cuentas por pagar", estado: "esf", seccion: "pasivoCorriente", efe: "ct", norma: "NIC 1" },
@@ -61,7 +64,8 @@ export const RUBROS = [
   { id: "otrosIngresos", nombre: "Otros ingresos", estado: "eri", seccion: "otrosResultados", norma: "NIC 1" },
   { id: "otrosGastos", nombre: "Otros gastos", estado: "eri", seccion: "otrosResultados", norma: "NIC 1" },
   { id: "ingresosFinancieros", nombre: "Ingresos financieros", estado: "eri", seccion: "resultadoFinanciero", norma: "NIIF 9" },
-  { id: "gastosFinancieros", nombre: "Gastos financieros", estado: "eri", seccion: "resultadoFinanciero", norma: "NIIF 9, NIC 23" },
+  { id: "intereses", nombre: "Gastos por intereses", estado: "eri", seccion: "resultadoFinanciero", norma: "NIIF 9, NIC 23, NIC 7" },
+  { id: "gastosFinancieros", nombre: "Otros gastos financieros", estado: "eri", seccion: "resultadoFinanciero", norma: "NIIF 9" },
   { id: "diferencialCambiario", nombre: "Diferencial cambiario, neto", estado: "eri", seccion: "resultadoFinanciero", norma: "NIC 21" },
   { id: "impuestoRenta", nombre: "Gasto por impuesto a las ganancias", estado: "eri", seccion: "impuesto", norma: "NIC 12" }
 ];
@@ -127,8 +131,11 @@ export function clasificarCuenta({ codigo = "", nombre = "", tipo = "" }, ficha 
     case "liability_credit_card": return { rubro: "obligacionesCorrientes", porFicha: false, dudosa: false };
     case "liability_current": {
       if (h(/arrend|leasing/)) return { rubro: "arrendamientosCorrientes", porFicha: false, dudosa: false };
+      if (h(/interes/)) return { rubro: "interesesPorPagar", porFicha: false, dudosa: false };
       if (h(/prestamo|banco|financ|hipotec|credito|bonos|sobregiro|tarjeta/)) return { rubro: "obligacionesCorrientes", porFicha: false, dudosa: false };
-      if (h(/iva|impuesto|renta|tribut|retenci|hacienda|municipal|patente|timbre/)) return { rubro: "impuestosPorPagar", porFicha: false, dudosa: false };
+      if (h(/retenci|iva|ventas|municipal|patente|timbre/)) return { rubro: "impuestosPorPagar", porFicha: false, dudosa: false };
+      if (h(/impuesto.*(renta|ganancia|utilidad)|renta por pagar|\brenta\b/)) return { rubro: "impuestoRentaPorPagar", porFicha: false, dudosa: false };
+      if (h(/impuesto|tribut|hacienda/)) return { rubro: "impuestosPorPagar", porFicha: false, dudosa: false };
       if (h(/ccss|caja costarricense|salari|sueldo|planilla|aguinaldo|vacacion|cesant|preaviso|emplead|laboral|ins\b|riesgos del trabajo|asociacion solidar|pension/)) return { rubro: "beneficiosEmpleados", porFicha: false, dudosa: false };
       if (h(/provisi|litigio|garantia/)) return { rubro: "provisiones", porFicha: false, dudosa: false };
       if (h(/relacionad|socio|accionist|dividend/)) return { rubro: "cxpRelacionadas", porFicha: false, dudosa: false };
@@ -157,7 +164,8 @@ export function clasificarCuenta({ codigo = "", nombre = "", tipo = "" }, ficha 
     case "expense": {
       if (h(/impuesto sobre la renta|impuesto de renta|impuesto a las ganancias|impuesto renta|^renta\b/)) return { rubro: "impuestoRenta", porFicha: false, dudosa: false };
       if (h(/diferencial|cambiari|perdida.*cambio/)) return { rubro: "diferencialCambiario", porFicha: false, dudosa: false };
-      if (h(/financier|interes|comision bancaria|comisiones bancarias|gasto.*banc|intereses/)) return { rubro: "gastosFinancieros", porFicha: false, dudosa: false };
+      if (h(/interes/)) return { rubro: "intereses", porFicha: false, dudosa: false };
+      if (h(/financier|comision bancaria|comisiones bancarias|gasto.*banc/)) return { rubro: "gastosFinancieros", porFicha: false, dudosa: false };
       if (h(/deprec|amortiz/)) return { rubro: "depreciacion", porFicha: false, dudosa: false };
       if (h(/venta|mercadeo|comercial|publicidad|distribuci/)) return { rubro: "gastosVentas", porFicha: false, dudosa: false };
       if (h(/otros gastos|no deducible|multa|donaci|perdida/)) return { rubro: "otrosGastos", porFicha: false, dudosa: false };
@@ -363,12 +371,18 @@ export function estadosFinancieros(base, periodos) {
     // resultados acumulados: su variación menos el traslado del resultado anterior son dividendos/retiros (−) o ajustes (+)
     if (varAcum) fin_.push({ rubro: "resultadosAcumulados", nombre: varAcum < 0 ? "Dividendos, retiros y otros débitos a resultados acumulados" : "Otros créditos a resultados acumulados", monto: varAcum });
     if (varReservas) fin_.push({ rubro: "reservas", nombre: "Variación en reservas", monto: varReservas });
-    const operacion = res.utilidadNeta + dep + ct.reduce((t, l) => t + l.monto, 0);
+    // NIC 7 §31–35: intereses e impuesto a las ganancias pagados, por separado. Pagado = gasto del periodo − lo que
+    // quedó acumulado por pagar (variación del pasivo). El gasto se suma de vuelta a la utilidad y el pago se resta.
+    // (el resultado financiero se presenta con signo de ingreso: el gasto por intereses sale negativo y aquí se voltea)
+    const interesesGasto = -sumaRubro(filas, "intereses", k === "actual" ? "montoActual" : "montoAnterior"), impuestoGasto = sumaRubro(filas, "impuestoRenta", k === "actual" ? "montoActual" : "montoAnterior");
+    const interesesPagados = interesesGasto - delta("interesesPorPagar"), impuestoPagado = impuestoGasto - delta("impuestoRentaPorPagar");
+    const generadoPorOperaciones = res.utilidadNeta + impuestoGasto + interesesGasto + dep + ct.reduce((t, l) => t + l.monto, 0);
+    const operacion = generadoPorOperaciones - interesesPagados - impuestoPagado;
     const inversion = inv.reduce((t, l) => t + l.monto, 0), financiamiento = fin_.reduce((t, l) => t + l.monto, 0);
     const efectivoInicial = sumaRubro(filas, "efectivo", ini), efectivoFinal = sumaRubro(filas, "efectivo", fin);
     const variacion = operacion + inversion + financiamiento;
     const otras = efectivoFinal - efectivoInicial - variacion;   // ₡0 si todos los rubros están en alguna categoría
-    efe.periodos.push({ id: k, utilidadNeta: res.utilidadNeta, depreciacion: dep, capitalTrabajo: ct, operacion, inversion: inv, totalInversion: inversion, financiamiento: fin_, totalFinanciamiento: financiamiento,
+    efe.periodos.push({ id: k, utilidadNeta: res.utilidadNeta, impuestoGasto, interesesGasto, depreciacion: dep, capitalTrabajo: ct, generadoPorOperaciones, interesesPagados, impuestoPagado, operacion, inversion: inv, totalInversion: inversion, financiamiento: fin_, totalFinanciamiento: financiamiento,
       otrasPartidas: otras, variacionNeta: variacion + otras, efectivoInicial, efectivoFinal });
   }
   return { eri, esf, ecp, efe };
@@ -386,7 +400,7 @@ const POLITICAS = [
   ["Provisiones y contingencias (NIC 37)", "Se reconoce una provisión cuando existe una obligación presente, legal o implícita, producto de un suceso pasado, es probable una salida de recursos y el importe puede estimarse con fiabilidad. Los pasivos contingentes no se reconocen; se revelan salvo que la salida de recursos sea remota."],
   ["Moneda extranjera (NIC 21)", "La moneda funcional y de presentación es el colón costarricense. Las transacciones en moneda extranjera se registran al tipo de cambio de la fecha de la transacción; los saldos monetarios se convierten al tipo de cambio de cierre del Banco Central de Costa Rica y las diferencias se reconocen en resultados como diferencial cambiario."],
   ["Deterioro del valor de los activos no financieros (NIC 36)", "En cada fecha de reporte la entidad evalúa si existen indicios de deterioro de sus activos no financieros; de haberlos, estima el importe recuperable (el mayor entre el valor razonable menos costos de disposición y el valor en uso) y reconoce la pérdida cuando el valor en libros lo excede."],
-  ["Estado de flujos de efectivo (NIC 7)", "Se prepara por el método indirecto: el resultado del período se ajusta por las partidas que no representan movimientos de efectivo y por las variaciones del capital de trabajo. El efectivo y equivalentes comprende caja, bancos e inversiones de alta liquidez con vencimiento original de tres meses o menos."],
+  ["Estado de flujos de efectivo (NIC 7)", "Se prepara por el método indirecto: el resultado del período se ajusta por las partidas que no representan movimientos de efectivo y por las variaciones del capital de trabajo. El efectivo y equivalentes comprende caja, bancos e inversiones de alta liquidez con vencimiento original de tres meses o menos. Los intereses pagados y el impuesto a las ganancias pagado se presentan por separado dentro de las actividades de operación (NIC 7 §31–35): el gasto del período se suma de vuelta al resultado y el pago se muestra como el gasto menos lo que quedó acumulado por pagar al cierre."],
   ["Hechos posteriores (NIC 10)", "Los hechos ocurridos entre la fecha de cierre y la de autorización de los estados financieros que proporcionan evidencia de condiciones existentes al cierre se ajustan; los que indican condiciones surgidas después se revelan cuando son materiales."]
 ];
 
@@ -520,7 +534,7 @@ export function controlesDeIntegridad({ base, estados, notas, extras = {} }) {
     sub.push({ prueba: `ESF total activo (${k})`, diferencia: dif(esf[k].activoCorriente + esf[k].activoNoCorriente, esf[k].activo) });
     sub.push({ prueba: `ERI utilidad neta (${k})`, diferencia: dif(eri[k].ingresos - eri[k].costos - eri[k].gastosOperativos + eri[k].otrosResultados + eri[k].resultadoFinanciero - eri[k].impuesto, eri[k].utilidadNeta) });
   }
-  for (const p of efe.periodos) sub.push({ prueba: `EFE operación (${p.id})`, diferencia: dif(p.utilidadNeta + p.depreciacion + p.capitalTrabajo.reduce((t, l) => t + l.monto, 0), p.operacion) });
+  for (const p of efe.periodos) sub.push({ prueba: `EFE operación (${p.id})`, diferencia: dif(p.utilidadNeta + p.impuestoGasto + p.interesesGasto + p.depreciacion + p.capitalTrabajo.reduce((t, l) => t + l.monto, 0) - p.interesesPagados - p.impuestoPagado, p.operacion) });
   ctl(10, "Subtotales y totales", sub);
   const redondeo = { estado: base.ajustesRedondeo.every(a => Math.abs(a.residuo) <= 1) ? "OK" : "ERROR", ajustes: base.ajustesRedondeo };
   const criticas = base.observaciones.filter(o => o.nivel === "critico");

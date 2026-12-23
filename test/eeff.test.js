@@ -237,3 +237,29 @@ test("Carril alterno desde .xlsx: la misma tabla en un libro de Excel (encabezad
   assert.equal(paq.estados.eri.actual.utilidadNeta, 300); assert.equal(paq.estados.esf.actual.activo, 1000);
   assert.match(importarBalance({ db, archivo: { nombre: "x.xlsx", base64: Buffer.from(crearXLSX([{ nombre: "H", filas: [["a", "b"], [1, 2]] }], {})).toString("base64") }, compania: "X", corte: "2026-09", quien: "v", probar: true }).error, /encabezados/);
 });
+
+test("EFE NIC 7 §31–35: intereses e impuesto a las ganancias pagados por separado = gasto − lo acumulado por pagar; el total de operación no cambia y la base de IVA/retenciones sigue en capital de trabajo", async () => {
+  const { importarBalance } = await import("../src/servicio/eeff.js");
+  const db = new BaseDeDatos(":memory:");
+  // Año actual: gasto por intereses 300, de los cuales 120 quedaron acumulados (intereses por pagar 0 → 120); impuesto
+  // de renta 500, pagado 350 (renta por pagar 50 → 200); IVA por pagar sube 80 (capital de trabajo, no es impuesto a las ganancias).
+  const csv = ["codigo;nombre;tipo;saldo_corte;saldo_comparativo;saldo_inicio",
+    "1.01;Bancos;efectivo;3650;3000;2000", "2.01;Intereses por pagar;pasivo corriente;-120;0;0", "2.02;Impuesto sobre la renta por pagar;pasivo corriente;-200;-50;0",
+    "2.03;IVA por pagar;pasivo corriente;-180;-100;0", "2.04;Retención renta 2% por pagar;pasivo corriente;0;0;0", "3.01;Capital y resultados acumulados;patrimonio;-2850;-2000;-1500",
+    "4.01;Ventas;ingresos;-1500;-1400;-900", "5.01;Gastos generales;gastos;400;350;300", "5.05;Intereses sobre préstamos;gastos;300;0;0", "5.09;Impuesto sobre la renta;gastos;500;200;100"].join("\n");
+  const r = importarBalance({ db, texto: csv, compania: "Caso NIC 7", corte: "2026-12", quien: "v" });
+  assert.ok(r.ok, r.error);
+  const paq = db.eeff(r.id).paquete, efe = paq.estados.efe.periodos[1];
+  const fila = cod => paq.base.filas.find(f => f.codigo === cod).rubro;
+  assert.equal(fila("2.01"), "interesesPorPagar"); assert.equal(fila("2.02"), "impuestoRentaPorPagar"); assert.equal(fila("2.03"), "impuestosPorPagar"); assert.equal(fila("2.04"), "impuestosPorPagar", "las retenciones no son impuesto a las ganancias propio");
+  assert.equal(fila("5.05"), "intereses"); assert.equal(fila("5.09"), "impuestoRenta");
+  assert.equal(efe.utilidadNeta, 300); assert.equal(efe.interesesGasto, 300); assert.equal(efe.impuestoGasto, 500);
+  assert.equal(efe.interesesPagados, 180, "300 de gasto − 120 que quedaron por pagar");
+  assert.equal(efe.impuestoPagado, 350, "500 de gasto − 150 de aumento en renta por pagar");
+  assert.equal(efe.generadoPorOperaciones, 300 + 500 + 300 + 80, "utilidad + gastos sumados de vuelta + IVA por pagar (capital de trabajo)");
+  assert.equal(efe.operacion, 1180 - 180 - 350);
+  assert.equal(efe.operacion, 3650 - 3000, "coincide con la variación de bancos: no hubo inversión ni financiamiento");
+  for (const c of paq.controles.controles) assert.equal(c.estado, "OK", `control ${c.numero}: ${JSON.stringify(c.pruebas.filter(x => x.diferencia))}`);
+  const politicas = paq.notas.notas.find(n => /Políticas contables/.test(n.titulo));
+  assert.ok(politicas.texto.some(t => t.startsWith("Estado de flujos de efectivo") && t.includes("NIC 7 §31–35")));
+});

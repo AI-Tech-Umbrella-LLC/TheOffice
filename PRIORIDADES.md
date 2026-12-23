@@ -34,7 +34,10 @@
   `oficina-hacienda.json`; el propio también se descarga al crear el token. 170 pruebas. *En `main` (PR #27).*
 - **Balance en .xlsx y aviso de arranque** (rama `feat/balance-xlsx-y-avisos`): el carril alterno de EEFF acepta el
   libro de Excel directo (encabezados en cualquier fila); el aviso «Sin SERVICIO_TOKEN: acceso remoto bloqueado» ya
-  no sale cuando hay contables con contraseña (era falso en producción). 171 pruebas.
+  no sale cuando hay contables con contraseña (era falso en producción). 171 pruebas. *En `main` (PR #28).*
+- **EFE NIC 7 §31–35** (rama `feat/efe-nic7-intereses-impuesto`): intereses pagados e impuesto a las ganancias pagado
+  como líneas propias (gasto − acumulado por pagar), subtotal «efectivo generado por las operaciones»; rubros nuevos
+  `interesesPorPagar`, `impuestoRentaPorPagar` e `intereses` (ERI). 172 pruebas; Excel verificado con LibreOffice.
 
 ## Estado anterior (18-dic-2026)
 

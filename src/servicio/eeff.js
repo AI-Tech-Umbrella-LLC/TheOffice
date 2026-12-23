@@ -242,11 +242,16 @@ export function armarLibro(paq) {
   const dosCol = (nombre, fA, vA, fB, vB, estilo = "monto") => { efeF.push([nombre, { f: fA, v: vA, estilo }, { f: fB, v: vB, estilo }]); return efeF.length; };
   efeF.push([{ v: "Actividades de operación", estilo: "negrita" }]);
   const fUtil = dosCol("Utilidad neta del período", R.utilidadActual, pA.utilidadNeta, R.utilidadAnterior, pB.utilidadNeta);
+  dosCol("Más: gasto por impuesto a las ganancias", SUMIF("impuestoRenta", M.actual), pA.impuestoGasto, SUMIF("impuestoRenta", M.anterior), pB.impuestoGasto);
+  dosCol("Más: gastos por intereses", `-${SUMIF("intereses", M.actual)}`, pA.interesesGasto, `-${SUMIF("intereses", M.anterior)}`, pB.interesesGasto);
   dosCol("Más: depreciación y amortización", SUMIF("depreciacion", M.actual), pA.depreciacion, SUMIF("depreciacion", M.anterior), pB.depreciacion);
   const ctRubros = RUBROS.filter(r => r.estado === "esf" && r.efe === "ct");
   for (const r of ctRubros) { const lA = pA.capitalTrabajo.find(l => l.rubro === r.id), lB = pB.capitalTrabajo.find(l => l.rubro === r.id); if (!lA && !lB) continue; const sg = r.seccion.startsWith("activo") ? "-" : ""; dosCol(`${r.seccion.startsWith("activo") ? "(Aumento) disminución" : "Aumento (disminución)"} en ${r.nombre.toLowerCase()}`, `${sg}${delta(r.id, "actual")}`, lA?.monto || 0, `${sg}${delta(r.id, "anterior")}`, lB?.monto || 0); }
   const fOpFin = efeF.length;
-  const fOp = dosCol("Efectivo neto de actividades de operación", `SUM(B${fUtil}:B${fOpFin})`, pA.operacion, `SUM(C${fUtil}:C${fOpFin})`, pB.operacion, "total");
+  const fGen = dosCol("Efectivo generado por las operaciones", `SUM(B${fUtil}:B${fOpFin})`, pA.generadoPorOperaciones, `SUM(C${fUtil}:C${fOpFin})`, pB.generadoPorOperaciones, "montoNegrita");
+  dosCol("Intereses pagados (NIC 7 §31–33)", `-(-${SUMIF("intereses", M.actual)}-${delta("interesesPorPagar", "actual")})`, -pA.interesesPagados, `-(-${SUMIF("intereses", M.anterior)}-${delta("interesesPorPagar", "anterior")})`, -pB.interesesPagados);
+  dosCol("Impuesto a las ganancias pagado (NIC 7 §35)", `-(${SUMIF("impuestoRenta", M.actual)}-${delta("impuestoRentaPorPagar", "actual")})`, -pA.impuestoPagado, `-(${SUMIF("impuestoRenta", M.anterior)}-${delta("impuestoRentaPorPagar", "anterior")})`, -pB.impuestoPagado);
+  const fOp = dosCol("Efectivo neto de actividades de operación", `SUM(B${fGen}:B${efeF.length})`, pA.operacion, `SUM(C${fGen}:C${efeF.length})`, pB.operacion, "total");
   efeF.push([{ v: "Actividades de inversión", estilo: "negrita" }]);
   const fInvIni = efeF.length + 1;
   for (const r of RUBROS.filter(x => x.estado === "esf" && x.efe === "inv")) { const lA = pA.inversion.find(l => l.rubro === r.id), lB = pB.inversion.find(l => l.rubro === r.id); if (!lA && !lB) continue; dosCol(`Variación en ${r.nombre.toLowerCase()}`, `-${delta(r.id, "actual")}`, lA?.monto || 0, `-${delta(r.id, "anterior")}`, lB?.monto || 0); }
