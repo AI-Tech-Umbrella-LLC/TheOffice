@@ -1452,6 +1452,7 @@ export class BaseDeDatos {
   }
   // Para llevar los contables a otro ambiente: con su hash, nunca la contraseña.
   exportarUsuarios() { return this.todos("SELECT id, correo, nombre, rol, activo, clave_hash, clave_temporal FROM usuarios"); }
+  exportarTokensApi(usuarioId) { return this.todos("SELECT hash, nombre, creado_en, ultimo_uso, revocado_en FROM tokens_api WHERE usuario_id=?", usuarioId); }
   importarUsuarios(filas) {
     let n = 0;
     for (const u of filas || []) {
@@ -1544,21 +1545,21 @@ export class BaseDeDatos {
 }
 
 // scrypt con sal propia: "scrypt:<sal hex>:<hash hex>".
-function hashToken(t) { return createHash("sha256").update(String(t)).digest("hex"); }
-function hashClave(clave) {
+export function hashToken(t) { return createHash("sha256").update(String(t)).digest("hex"); }
+export function hashClave(clave) {
   const sal = randomBytes(16);
   return `scrypt:${sal.toString("hex")}:${scryptSync(clave, sal, 64).toString("hex")}`;
 }
-function compararClave(clave, guardado) {
+export function compararClave(clave, guardado) {
   const [tipo, salHex, hashHex] = String(guardado || "").split(":");
   if (tipo !== "scrypt" || !salHex || !hashHex) return false;
   const calculado = scryptSync(clave, Buffer.from(salHex, "hex"), 64), esperado = Buffer.from(hashHex, "hex");
   return calculado.length === esperado.length && timingSafeEqual(calculado, esperado);
 }
-const HASH_SENUELO = hashClave(randomBytes(12).toString("base64url"));
+export const HASH_SENUELO = hashClave(randomBytes(12).toString("base64url"));
 // Sin caracteres que se confundan (0/O, 1/l/I): se dicta por teléfono sin errores.
 const ALFABETO = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-function generarClave(n = 12) {
+export function generarClave(n = 12) {
   const b = randomBytes(n); let out = "";
   for (let i = 0; i < n; i++) out += ALFABETO[b[i] % ALFABETO.length];
   return out;

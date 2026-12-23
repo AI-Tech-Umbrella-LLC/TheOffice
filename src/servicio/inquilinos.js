@@ -99,7 +99,9 @@ function prepararRaiz(raiz, raizProyecto) {
 
 // Qué inquilino atiende una petición: por prefijo /t/<id>/… o por dominio; si hay uno solo, él.
 // Devuelve { inquilino, ruta } con la ruta ya sin el prefijo, o null si no se puede decidir.
-export function resolverInquilino(inquilinos, { host = "", pathname = "/" }) {
+// Con `firma: true` (entrada de la firma en la raíz) un inquilino único NO se sirve en la raíz: la raíz es la firma y
+// cada ambiente va en /t/<id>/ o en su propio dominio.
+export function resolverInquilino(inquilinos, { host = "", pathname = "/", firma = false }) {
   const m = pathname.match(/^\/t\/([a-z0-9_-]+)(\/.*)?$/i);
   if (m) {
     const inq = inquilinos.find(i => i.id === m[1].toLowerCase());
@@ -108,7 +110,7 @@ export function resolverInquilino(inquilinos, { host = "", pathname = "/" }) {
   const h = String(host).toLowerCase().split(":")[0];
   const porDominio = inquilinos.find(i => i.dominio && (h === i.dominio || h.endsWith("." + i.dominio)));
   if (porDominio) return { inquilino: porDominio, ruta: pathname, prefijo: "" };
-  if (inquilinos.length === 1) return { inquilino: inquilinos[0], ruta: pathname, prefijo: "" };
+  if (inquilinos.length === 1 && !firma) return { inquilino: inquilinos[0], ruta: pathname, prefijo: "" };
   return null;
 }
 

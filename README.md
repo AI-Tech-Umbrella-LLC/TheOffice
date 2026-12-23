@@ -66,13 +66,30 @@ prueba de punta a punta sin tocar a un cliente. El Estado del servicio y la pest
 envío real.
 
 **Ambientes.** La misma Oficina puede estar conectada a varios Odoo (la copia de IASIMA, SIMA, otro cliente).
-Además de `INQUILINOS` y las variables `<ID>_ODOO_*`, un contable puede **agregar un ambiente desde la app**
-(pestaña Ambientes): identificador, nombre, dirección de Odoo, base de datos, usuario y contraseña o clave de
-API, con «Probar conexión» antes de guardar. Queda en `inquilinos/ambientes.json` (en el volumen del host,
-nunca en el repositorio) y entra en caliente, con su carpeta, su base, su calendario y sus usuarios: los
-contables del ambiente actual se copian al nuevo con su misma contraseña. El selector de la cabecera cambia
-de ambiente llevando la sesión; «Salir» cierra la sesión personal y la del token de una vez. Agregar
-ambientes desde afuera pide sesión personal (no el token).
+Además de `INQUILINOS` y las variables `<ID>_ODOO_*`, un **administrador** puede **agregar un ambiente desde la
+app** (pestaña Ambientes): identificador, nombre, dirección de Odoo, base de datos, usuario y contraseña o clave
+de API, con «Probar conexión» antes de guardar. Queda en `inquilinos/ambientes.json` (en el volumen del host,
+nunca en el repositorio) y entra en caliente, con su carpeta, su base y su calendario. Al crearlo entran todos
+los administradores y todos los contables de la firma; después se ajusta persona por persona en Usuarios.
+
+**Una cuenta por persona (directorio central).** Las personas no viven en cada ambiente sino en
+`inquilinos/directorio.db`: una cuenta (correo, contraseña, tokens del plugin) y sus **membresías**: a qué
+ambiente entra y con qué rol (`contable` o `receptor`). Un **administrador** entra a todos los ambientes como
+contable, crea ambientes, hace o quita administradores y marca en Usuarios a qué ambientes entra cada quien. La
+sesión es una sola (cookie `sesion_oficina` en `/`): se entra una vez y el selector de la cabecera cambia de
+ambiente sin volver a entrar; solo aparecen los ambientes de la persona, y si llega por URL a uno ajeno ve «Sin
+acceso» con los suyos. Un token personal `ofi_…` vale en todos los ambientes de su dueño. Al arrancar, lo que
+cada ambiente tenía en su tabla `usuarios` se trae al directorio **una sola vez** (contraseñas y tokens se
+conservan; los contables con contraseña que ya existían quedan como administradores si no había ninguno).
+`ADMIN_CORREO` ahora crea o asciende a un administrador. «Desactivar cuenta» (administrador) cierra la persona en
+todos los ambientes; «Quitar acceso aquí» (contable) solo en el actual.
+
+**Entrada de la firma.** Con `FIRMA_NOMBRE` (más `FIRMA_COLOR`, `FIRMA_LOGO`), la raíz del dominio es de la firma:
+marca de la firma a la izquierda, pantalla de entrar y, ya adentro, los ambientes de la persona (con uno solo entra
+directo); cada ambiente vive en `/t/<id>/` con su propia marca, y el selector ofrece «← firma». Sin `FIRMA_NOMBRE`
+un ambiente único se sigue sirviendo en la raíz (y `<ID>_DOMINIO` lo amarra a un dominio). En producción:
+`FIRMA_NOMBRE=AI Tech Umbrella`, sin `IASIMA_DOMINIO`; la Oficina IASIMA queda en
+`https://oficina.aitechumbrella.com/t/iasima/` (esa es la `url` del `oficina-hacienda.json` del plugin).
 
 **Roles.** Un **receptor** (el correo que recibe las facturas en el buzón) entra con su enlace y ve solo lo suyo:
 sus compañías, sus casos (y puede marcarlos resueltos, firmados con su nombre) y los avisos aprobados o enviados

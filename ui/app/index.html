@@ -262,6 +262,7 @@ function api(ruta, cuerpo){
   if (cuerpo !== undefined){ op.method="POST"; op.headers["Content-Type"]="application/json"; op.body=JSON.stringify(cuerpo||{}); }
   return fetch(PREFIJO+ruta, op).then(function(r){ return r.json().then(function(j){
     if(r.status===401 && j.entrar){ var e=new Error(j.error||"Hace falta entrar."); e.entrar=true; e.inquilino=j.inquilino; e.smtp=j.smtp; e.conClaves=j.conClaves; throw e; }
+    if(r.status===403 && j.sinAcceso){ var e2=new Error(j.error||"Sin acceso a este ambiente."); e2.sinAcceso=true; e2.inquilino=j.inquilino; e2.ambientes=j.ambientes||[]; e2.usuario=j.usuario; throw e2; }
     if(!r.ok) throw new Error(j.error||("HTTP "+r.status)); return j; }); });
 }
 // Pantalla de entrada: correo y contraseña (o enlace por correo). El token del servicio solo aparece la primera
@@ -296,6 +297,14 @@ function pedirEntrada(m, smtp, conClaves){
       .then(function(){ $("#token").value=""; try{ localStorage.removeItem("iasima_token"); }catch(e){} cargar(); })
       .catch(falla("#fMsg"));
   });
+}
+// Con sesión pero sin acceso a este ambiente: se ofrecen los suyos (o salir).
+function sinAcceso(e){
+  if (e.inquilino) marcar(e.inquilino); $("#vivo").hidden=true; $("#app").classList.add("fuera"); $("#titulo").textContent=""; $("#subtitulo").textContent="";
+  $("#vista").innerHTML='<section style="max-width:520px;margin:40px auto"><h2>Sin acceso a este ambiente</h2><div class="sub">'+esc((e.usuario&&(e.usuario.nombre||e.usuario.correo))||"Su cuenta")+' no tiene acceso a <b>'+esc(e.inquilino?e.inquilino.nombre:"")+'</b>. Pídaselo a un administrador.</div>'+
+    (e.ambientes.length?'<h3 style="margin-top:14px">Sus ambientes</h3>'+e.ambientes.map(function(a){ return '<div class="fila" style="margin:6px 0"><a class="b" href="'+esc(a.prefijo)+'/">'+esc(a.nombre)+'</a><span class="sub">'+esc(a.rol)+'</span></div>'; }).join(""):'<div class="sub" style="margin-top:10px">Su cuenta todavía no tiene ningún ambiente asignado.</div>')+
+    '<div style="margin-top:16px"><button class="b gh" id="saSalir">Salir</button></div></section>';
+  $("#saSalir").addEventListener("click", function(){ fetch(PREFIJO+"/api/salir",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",credentials:"same-origin"}).then(function(){ location.reload(); }); });
 }
 // Cambiar la contraseña: obligatorio si la que se usó era temporal; voluntario desde el botón «Contraseña».
 function pedirClaveNueva(m, obligatorio){
@@ -575,17 +584,28 @@ V.usuarios = function(){
     (S.estado.smtp?' También se puede mandar un enlace de acceso por correo.':' Sin SMTP el enlace de acceso no se envía solo: se copia y se manda a mano (vale 3 días, una vez).')+'</div>'+
     '<form class="fila" id="uNuevo"><input class="f" id="uCorreo" type="email" placeholder="correo (p. ej. victor@contadores.example)" style="flex:2" required><input class="f" id="uNombre" placeholder="nombre" style="flex:1">'+
     '<select id="uRol"><option value="contable">contable</option><option value="receptor">receptor</option></select><button class="b" type="submit">Agregar con contraseña</button></form>'+
+    '<div class="sub" style="margin-top:6px"><b>Una cuenta por persona para todos los ambientes.</b> Quien se agrega aquí queda con acceso a <b>'+esc(S.estado.inquilino.nombre)+'</b>; si ya tenía cuenta en otro ambiente, entra con su misma contraseña (no se le genera otra). Los <b>administradores</b> entran a todos los ambientes, crean ambientes y deciden quién entra a cuál.'+(S.estado.usuario&&S.estado.usuario.administrador?' Usted es administrador: en «Ambientes» de cada persona marque a cuáles entra y con qué rol.':'')+'</div>'+
     '<div id="uEnlace"></div><div id="usuTabla">Cargando…</div></section>';
 };
 function pintarUsuarios(lista){
   var el=$("#usuTabla"); if(!el) return;
-  el.innerHTML = lista.length ? tabla(["Correo","Nombre","Rol","Acceso","Último acceso",""], lista.map(function(u){
+  var yo=S.estado.usuario||{}, admin=Boolean(yo.administrador), ambientes=S.ambientesLista||[];
+  var cab=["Correo","Nombre","Rol aquí","Ambientes","Acceso","Último acceso",""];
+  el.innerHTML = lista.length ? tabla(cab, lista.map(function(u){
     var acceso = !u.con_clave ? '<span class="est neutro">solo enlace</span>' : u.clave_temporal ? '<span class="est alto">temporal, sin cambiar</span>' : '<span class="est ok">contraseña</span>';
-    return ['<span class="mono">'+esc(u.correo)+'</span>', esc(u.nombre||"—"), '<span class="est '+(u.rol==="contable"?"ok":"neutro")+'">'+esc(u.rol)+'</span>'+(u.activo?"":' <span class="est critico">inactivo</span>'),
-      acceso, '<span class="sub">'+fecha(u.ultimo_acceso)+'</span>',
-      u.activo ? '<button class="b gh" data-clave="'+u.id+'">Nueva contraseña</button> <button class="b gh" data-invitar="'+u.id+'">Enlace</button> '+(u.rol==="contable"?'<button class="b gh" data-plugin="'+u.id+'" title="Emite un token personal para esta persona y descarga su oficina-hacienda.json">Archivo del plugin</button> ':'')+'<button class="b rj" data-desactivar="'+u.id+'">Desactivar</button>' : ""];
+    var amb = u.administrador ? '<span class="est ok" title="Administrador: entra a todos los ambientes">todos (administrador)</span>' :
+      (admin && ambientes.length ? ambientes.map(function(a){ var m=(u.ambientes||[]).find(function(x){ return x.inquilino===a.id; }); return '<label style="display:inline-flex;align-items:center;gap:3px;margin-right:8px;white-space:nowrap"><input type="checkbox" data-acceso="'+u.id+'" data-amb="'+esc(a.id)+'"'+(m?' checked':'')+'> '+esc(a.nombre)+(m&&m.rol==="receptor"?' <span class="sub">(receptor)</span>':'')+'</label>'; }).join("")
+        : (u.ambientes||[]).map(function(m){ return esc(m.inquilino)+(m.rol==="receptor"?" (receptor)":""); }).join(", ")||"—");
+    var esYo = yo.id===u.id;
+    return ['<span class="mono">'+esc(u.correo)+'</span>'+(esYo?' <span class="sub">(usted)</span>':''), esc(u.nombre||"—"),
+      '<span class="est '+(u.rol==="contable"?"ok":"neutro")+'">'+esc(u.rol||"—")+'</span>'+(u.activo?"":' <span class="est critico">inactivo</span>'),
+      amb, acceso, '<span class="sub">'+fecha(u.ultimo_acceso)+'</span>',
+      u.activo ? '<button class="b gh" data-clave="'+u.id+'">Nueva contraseña</button> <button class="b gh" data-invitar="'+u.id+'">Enlace</button> '+(u.rol==="contable"?'<button class="b gh" data-plugin="'+u.id+'" title="Emite un token personal para esta persona y descarga su oficina-hacienda.json">Archivo del plugin</button> ':'')+
+        (admin&&!esYo?'<button class="b gh" data-admin="'+u.id+'" data-valor="'+(u.administrador?"0":"1")+'">'+(u.administrador?"Quitar administrador":"Hacer administrador")+'</button> ':'')+
+        (!esYo?'<button class="b rj" data-desactivar="'+u.id+'" data-admin-cuenta="'+(admin?"1":"0")+'">'+(admin?"Desactivar cuenta":"Quitar acceso aquí")+'</button>':'') : ""];
   })) : '<div class="sub">Todavía no hay usuarios. Agregue el primero (contable) con su correo.</div>';
 }
+function cargarUsuarios(){ var p=[api("/api/usuarios")]; if(S.estado.usuario&&S.estado.usuario.administrador) p.push(api("/api/ambientes").then(function(j){ S.ambientesLista=j.ambientes||[]; }).catch(function(){})); return Promise.all(p).then(function(r){ pintarUsuarios(r[0]); }); }
 function mostrarClaveTemporal(j){
   $("#uEnlace").innerHTML='<div class="aviso" style="border-color:var(--critico)"><b>Contraseña temporal de '+esc(j.correo)+':</b> <input class="f mono" style="width:180px;margin-left:6px" readonly value="'+esc(j.claveTemporal)+'" onclick="this.select()">'+
     '<div class="sub" style="margin-top:4px">Se muestra una sola vez. Désela a la persona por un canal seguro; al entrar tendrá que cambiarla.</div></div>';
@@ -601,7 +621,8 @@ V.ambientes = function(){
   return '<section><h2>Ambientes</h2><div class="aviso">Cada ambiente es una conexión a un Odoo distinto (la copia de IASIMA, SIMA, otro cliente), con su propia base de datos, sus reglas, su calendario y sus usuarios. Se cambia de ambiente con el selector de arriba; los contables de este ambiente entran igual en los nuevos con su misma contraseña. '+
     'La conexión se prueba antes de guardarse. Los datos quedan en el servidor (<code>inquilinos/ambientes.json</code>), nunca en el repositorio.</div>'+
     '<div id="ambTabla">Cargando…</div>'+
-    '<h3 style="margin:16px 0 8px;font-size:13px">Agregar un ambiente</h3>'+
+    (S.estado.usuario && !S.estado.usuario.porToken && !S.estado.usuario.administrador ? '<div class="sub" style="margin-top:12px">Solo un administrador agrega ambientes y decide quién entra a cuál. Usted ve aquí los ambientes a los que tiene acceso.</div>' :
+    '<h3 style="margin:16px 0 8px;font-size:13px">Agregar un ambiente</h3><div class="sub" style="margin-bottom:6px">Al crearlo entran todos los administradores y todos los contables de la firma; después se ajusta persona por persona en Usuarios.</div>'+
     '<form id="ambForm" class="fila" style="flex-wrap:wrap;gap:8px">'+
     '<input class="f" id="amId" placeholder="identificador corto (p. ej. sima)" style="width:200px" required pattern="[a-z0-9][a-z0-9_-]{1,30}" title="minúsculas, sin espacios">'+
     '<input class="f" id="amNombre" placeholder="nombre que se muestra (p. ej. SIMA)" style="width:220px">'+
@@ -611,7 +632,7 @@ V.ambientes = function(){
     '<input class="f" id="amPass" type="password" placeholder="contraseña o clave de API" style="width:260px" required autocomplete="new-password">'+
     '<input class="f" id="amColor" type="color" value="#0b4a3f" title="color de la marca" style="width:60px;padding:2px">'+
     '<button class="b gh" type="button" id="amProbar">Probar conexión</button><button class="b" type="submit">Guardar y conectar</button></form>'+
-    '<div class="sub" id="amMsg" style="margin-top:8px"></div></section>';
+    '<div class="sub" id="amMsg" style="margin-top:8px"></div>')+'</section>';
 };
 function pintarAmbientes(j){
   var el=$("#ambTabla"); if(!el) return;
@@ -1485,6 +1506,33 @@ function tabla(cab, filas){
 
 /* ---------- carga y eventos ---------- */
 function cargar(){
+  if (!PREFIJO) {
+    // raíz del dominio: en modo firma la entrada es de la firma (entrar y elegir ambiente); si no, sigue como siempre
+    return api("/api/estado").then(function(e){
+      if (e && e.firma) return pintarFirma(e);
+      return cargarAmbiente();
+    }).catch(function(e){
+      if (e.entrar) return pedirEntrada(e.inquilino, e.smtp, e.conClaves);
+      if (e.sinAcceso) return sinAcceso(e);
+      return cargarAmbiente();
+    });
+  }
+  return cargarAmbiente();
+}
+// La entrada de la firma: marca de la firma a la izquierda, los ambientes de la persona (uno solo → directo), Salir.
+function pintarFirma(e){
+  S.estado=e; marcar(e.firma); $("#vivo").hidden=true; $("#app").classList.add("fuera"); $("#titulo").textContent=""; $("#subtitulo").textContent="";
+  var u=e.usuario||{}, amb=e.ambientes||[];
+  if (u.claveTemporal) return pedirClaveNueva(e.firma, true);
+  if (amb.length===1 && !sessionStorage.getItem("oficina_quedarse")) { location.href = amb[0].prefijo + "/"; return; }
+  $("#vista").innerHTML='<section style="max-width:620px;margin:40px auto"><h2>Hola, '+esc(u.nombre||u.correo)+'</h2>'+
+    '<div class="sub">'+(amb.length?'Elija el ambiente en el que va a trabajar.':'Su cuenta todavía no tiene ningún ambiente asignado: pídaselo a un administrador.')+(u.administrador?' <span class="est ok">administrador</span>':'')+'</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-top:16px">'+amb.map(function(a){ return '<a href="'+esc(a.prefijo)+'/" class="tile" style="display:block;text-decoration:none;border-left:4px solid '+esc(a.color||"var(--sello)")+'"><div style="font:700 17px var(--m)">'+esc(a.nombre)+'</div><div class="sub" style="margin-top:4px">'+esc(a.rol)+' · '+esc(a.prefijo)+'/</div></a>'; }).join("")+'</div>'+
+    '<div class="fila" style="margin-top:22px;gap:8px"><button class="b gh" id="fiClave">Contraseña</button><button class="b gh" id="fiSalir">Salir</button></div></section>';
+  $("#fiSalir").addEventListener("click", function(){ sessionStorage.removeItem("oficina_quedarse"); fetch("/api/salir",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",credentials:"same-origin"}).then(function(){ location.reload(); }); });
+  $("#fiClave").addEventListener("click", function(){ pedirClaveNueva(e.firma, false); });
+}
+function cargarAmbiente(){
   return Promise.all([api("/api/estado"), api("/api/companias")]).then(function(r){
     S.estado=r[0]; S.companias=r[1]; $("#app").classList.remove("fuera");
     // Mejora 3 del log: con sesión (enlace de acceso), «Soy» es la persona que entró; no se escribe a mano.
@@ -1494,6 +1542,7 @@ function cargar(){
     pintar(); pintarSelectorAmbiente();
   }).catch(function(e){
     if (e.entrar) return pedirEntrada(e.inquilino, e.smtp, e.conClaves);
+    if (e.sinAcceso) return sinAcceso(e);
     // varios inquilinos y la URL no dice cuál: selector
     fetch("/api/inquilinos").then(function(x){ return x.json(); }).then(function(lista){
       if (Array.isArray(lista) && lista.length>1 && !PREFIJO){
@@ -1558,7 +1607,7 @@ function pintar(){
   if (S.vista==="eeff") cargarEeff();
   if (S.vista==="corridas") api("/api/corridas").then(pintarCorridas);
   if (S.vista==="auditoria") api("/api/auditoria").then(pintarAuditoria);
-  if (S.vista==="usuarios") api("/api/usuarios").then(pintarUsuarios);
+  if (S.vista==="usuarios") cargarUsuarios();
 }
 function cargarCasos(){
   var f=S.filtros, q=[]; if(f.receptor) q.push("receptor="+encodeURIComponent(f.receptor)); if(f.compania) q.push("compania="+f.compania); if(f.frente) q.push("frente="+f.frente); q.push("seguimiento="+f.seguimiento);
@@ -1577,7 +1626,7 @@ $("#main").addEventListener("submit", function(ev){
       .catch(function(e){ m.textContent=e.message; m.style.color="var(--critico)"; });
     return; }
   if (ev.target.id==="uNuevo"){ ev.preventDefault();
-    api("/api/usuarios",{correo:$("#uCorreo").value.trim(), nombre:$("#uNombre").value.trim()||null, rol:$("#uRol").value}).then(function(u){ mostrarClaveTemporal(u); msg("Usuario creado."); api("/api/usuarios").then(pintarUsuarios); $("#uCorreo").value=""; $("#uNombre").value=""; }).catch(function(e){ msg(e.message,true); });
+    api("/api/usuarios",{correo:$("#uCorreo").value.trim(), nombre:$("#uNombre").value.trim()||null, rol:$("#uRol").value}).then(function(u){ mostrarClaveTemporal(u); msg("Usuario creado."); cargarUsuarios(); $("#uCorreo").value=""; $("#uNombre").value=""; }).catch(function(e){ msg(e.message,true); });
     return; }
   if (ev.target.id!=="cf") return; ev.preventDefault();
   var i=$("#ci"), v=i.value.trim(); if(!v) return;
@@ -1595,7 +1644,10 @@ function mostrarCamposCambio(){ var t=$("#cmTipo"); if(!t) return; var v=t.value
   $("#cmTipoCta").style.display = v==="crear"?"":"none"; $("#cmActual").style.display = v==="crear"?"none":""; }
 $("#main").addEventListener("change", function(ev){
   if (ev.target.id==="cmTipo") mostrarCamposCambio();
-  var d=ev.target.dataset; if (d && d.incluirCambio) api("/api/cambios/"+d.incluirCambio+"/incluir",{compania:Number(d.cia), incluido:ev.target.checked}).then(cargarCambios).catch(function(e){ msg(e.message,true); });
+  var d=ev.target.dataset;
+  if (d && d.acceso){ var fila=ev.target.closest("tr"); var marcados=[].slice.call(fila.querySelectorAll("input[data-acceso]:checked")).map(function(c){ return {id:c.getAttribute("data-amb"), rol:"contable"}; });
+    api("/api/usuarios/"+d.acceso+"/ambientes",{ambientes:marcados}).then(function(){ msg("Acceso actualizado."); cargarUsuarios(); }).catch(function(e){ msg(e.message,true); cargarUsuarios(); }); return; }
+  if (d && d.incluirCambio) api("/api/cambios/"+d.incluirCambio+"/incluir",{compania:Number(d.cia), incluido:ev.target.checked}).then(cargarCambios).catch(function(e){ msg(e.message,true); });
 });
 $("#main").addEventListener("submit", function(ev){
   if (ev.target.id==="fiForm"){ ev.preventDefault();
@@ -1758,10 +1810,11 @@ $("#main").addEventListener("click", function(ev){
   else if (d.irAmbiente){ api("/api/ambientes/"+encodeURIComponent(d.irAmbiente)+"/cambiar",{}).then(function(j){ location.href=(j.prefijo||"")+"/"; }).catch(function(e){ msg(e.message,true); }); }
   else if (t.id==="amProbar"){ var m=$("#amMsg"); m.textContent="Probando…"; m.style.color=""; api("/api/ambientes/probar", datosAmbiente()).then(function(r){ m.textContent="Conecta: "+n(r.companias)+" compañías, usuario "+r.usuario+"."; m.style.color="var(--ok)"; }).catch(function(e){ m.textContent=e.message; m.style.color="var(--critico)"; }); }
   else if (d.invitar){ invitar(d.invitar); }
-  else if (d.clave){ if(!confirm("¿Generar una contraseña temporal nueva? Sus sesiones abiertas se cierran.")) return; api("/api/usuarios/"+d.clave+"/clave",{}).then(function(j){ mostrarClaveTemporal(j); api("/api/usuarios").then(pintarUsuarios); }).catch(function(e){ msg(e.message,true); }); }
+  else if (d.clave){ if(!confirm("¿Generar una contraseña temporal nueva? Sus sesiones abiertas se cierran.")) return; api("/api/usuarios/"+d.clave+"/clave",{}).then(function(j){ mostrarClaveTemporal(j); cargarUsuarios(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.plugin){ if(!confirm("¿Emitir un token del plugin para esta persona y descargar su oficina-hacienda.json? Entrégueselo por un canal privado; el archivo lleva el token.")) return;
     api("/api/usuarios/"+d.plugin+"/plugin",{base:location.origin}).then(function(j){ descargarJSON(j.nombreArchivo, j.archivo); msg("Archivo del plugin descargado para "+(j.para.nombre||j.para.correo)+". Va a C:\\Users\\<usuario>\\ de esa persona."); }).catch(function(e){ msg(e.message,true); }); }
-  else if (d.desactivar){ if(!confirm("¿Desactivar este usuario? Sus sesiones se cierran.")) return; api("/api/usuarios/"+d.desactivar+"/desactivar",{}).then(function(){ msg("Desactivado."); api("/api/usuarios").then(pintarUsuarios); }).catch(function(e){ msg(e.message,true); }); }
+  else if (d.desactivar){ var cuenta=d.adminCuenta==="1"; if(!confirm(cuenta?"¿Desactivar la cuenta de esta persona en TODOS los ambientes? Sus sesiones se cierran.":"¿Quitarle a esta persona el acceso a este ambiente? Su cuenta sigue en los demás.")) return; api("/api/usuarios/"+d.desactivar+"/desactivar",{cuenta:cuenta}).then(function(j){ msg(j.cuenta?"Cuenta desactivada.":"Acceso quitado."); cargarUsuarios(); }).catch(function(e){ msg(e.message,true); }); }
+  else if (d.admin){ var hacer=d.valor==="1"; if(!confirm(hacer?"¿Hacer administrador a esta persona? Entrará a todos los ambientes y podrá dar y quitar accesos.":"¿Quitarle el rol de administrador? Quedará solo con los ambientes que se le marquen.")) return; api("/api/usuarios/"+d.admin+"/administrador",{administrador:hacer}).then(function(){ msg(hacer?"Ahora es administrador.":"Ya no es administrador."); cargarUsuarios(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.verCorreo){ ev.preventDefault(); api("/api/correos/"+d.verCorreo).then(function(c){ var f=document.createElement("iframe"); f.className="prev"; f.setAttribute("sandbox",""); f.srcdoc=c.html; var p=$("#corrPrev"); p.innerHTML='<h2 style="margin-top:14px">Vista previa — '+esc(c.para)+'</h2>'; p.appendChild(f); f.scrollIntoView({behavior:"smooth"}); }); }
   else if (d.aprobarCorreo){ api("/api/correos/"+d.aprobarCorreo+"/aprobar",{}).then(function(){ msg("Aprobado."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.rechazarCorreo){ api("/api/correos/"+d.rechazarCorreo+"/rechazar",{}).then(function(){ msg("Rechazado."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
@@ -1787,6 +1840,7 @@ $("#salir").addEventListener("click", function(){
 $("#ambiente").addEventListener("change", function(){
   var id=this.value; if(!id) return;
   if (id==="__nuevo"){ this.value = (S.estado&&S.estado.inquilino&&S.estado.inquilino.id)||""; S.vista="ambientes"; pintar(); return; }
+  if (id==="__firma"){ sessionStorage.setItem("oficina_quedarse","1"); location.href="/"; return; }
   api("/api/ambientes/"+encodeURIComponent(id)+"/cambiar",{}).then(function(j){ location.href = (j.prefijo||"") + "/"; }).catch(function(e){ msg(e.message,true); });
 });
 function pintarSelectorAmbiente(){
@@ -1794,8 +1848,8 @@ function pintarSelectorAmbiente(){
   var receptor = S.estado.usuario && S.estado.usuario.rol==="receptor";
   if (receptor){ sel.style.display="none"; return; }
   api("/api/ambientes").then(function(j){
-    var lista=j.ambientes||[]; if (lista.length<2 && !j.sePuedenAgregar){ sel.style.display="none"; return; }
-    sel.innerHTML = lista.map(function(a){ return '<option value="'+esc(a.id)+'"'+(a.actual?' selected':'')+'>'+esc(a.nombre)+'</option>'; }).join("")+(j.sePuedenAgregar?'<option value="__nuevo">+ Agregar ambiente…</option>':'');
+    var lista=j.ambientes||[]; if (lista.length<2 && !j.sePuedenAgregar && !j.firma){ sel.style.display="none"; return; }
+    sel.innerHTML = lista.map(function(a){ return '<option value="'+esc(a.id)+'"'+(a.actual?' selected':'')+'>'+esc(a.nombre)+'</option>'; }).join("")+(j.sePuedenAgregar?'<option value="__nuevo">+ Agregar ambiente…</option>':'')+(j.firma?'<option value="__firma">← '+esc(j.firma.nombre)+'</option>':'');
     sel.style.display="";
   }).catch(function(){ sel.style.display="none"; });
 }

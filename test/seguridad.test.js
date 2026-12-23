@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { BaseDeDatos } from "../src/servicio/db.js";
+import { Directorio } from "../src/servicio/directorio.js";
 import { crearApi } from "../src/servicio/api.js";
 import { avisosDeArranque, Limitador, cabeceras } from "../src/servicio/seguridad.js";
 
@@ -16,10 +17,13 @@ async function levantar(cfg) {
   mkdirSync(join(raiz, "data")); mkdirSync(join(raiz, "ui", "app"), { recursive: true });
   writeFileSync(join(raiz, "ui", "app", "index.html"), "<!doctype html><title>x</title>");
   const db = new BaseDeDatos(":memory:");
+  const directorio = new Directorio(":memory:");
   const corridas = { enCurso: null, cfg, crearCliente: () => { throw new Error("sin Odoo en esta prueba"); } };
-  const srv = crearApi({ db, corridas, cfg, raiz, raizProyecto: raiz, log: () => {} });
+  const srv = crearApi({ db, corridas, cfg, raiz, raizProyecto: raiz, log: () => {}, directorio });
   await new Promise(ok => srv.listen(0, "127.0.0.1", ok));
-  return { db, srv, url: `http://127.0.0.1:${srv.address().port}` };
+  // un contable del ambiente «iasima» (el de las pruebas) con contraseña, para las pruebas que lo piden
+  const contable = (correo, nombre, clave = null, { admin = false, rol = "contable", ambiente = "iasima" } = {}) => { const c = directorio.crearCuenta({ correo, nombre, administrador: admin, quien: "prueba" }); if (!admin) directorio.darAcceso(c.id, ambiente, rol, "prueba"); if (clave) directorio.ponerClave(c.id, clave); return c; };
+  return { db, directorio, contable, srv, url: `http://127.0.0.1:${srv.address().port}` };
 }
 const REMOTO = { "X-Forwarded-For": "200.1.2.3", "CF-Connecting-IP": "200.1.2.3" };
 const json = { "Content-Type": "application/json" };
@@ -36,7 +40,7 @@ test("Sin SERVICIO_TOKEN: local entra, remoto (túnel) no", async () => {
 });
 
 test("Con token: remoto necesita token; escribir en Odoo desde afuera pide sesión personal", async () => {
-  const { db, srv, url } = await levantar({ SERVICIO_TOKEN: TOKEN, PERMITIR_ESCRITURA_ASIENTOS: "si" });
+  const { db, directorio, contable, srv, url } = await levantar({ SERVICIO_TOKEN: TOKEN, PERMITIR_ESCRITURA_ASIENTOS: "si" });
   try {
     assert.equal((await fetch(url + "/api/auditoria", { headers: REMOTO })).status, 401);
     const conToken = { ...REMOTO, ...json, Authorization: `Bearer ${TOKEN}` };
@@ -47,10 +51,10 @@ test("Con token: remoto necesita token; escribir en Odoo desde afuera pide sesi�
     assert.match((await r.json()).error, /enlace personal/);
     assert.ok(db.auditoria(10).some(a => a.accion === "rechazado"), "queda en la auditoría");
     // con sesión de un contable: pasa el control (y responde que no existe el asiento)
-    const u = db.crearUsuario({ correo: "victor@ejemplo.cr", nombre: "Victor", rol: "contable" });
+    const u = contable("victor@ejemplo.cr", "Victor");
     const id = "sesion-de-prueba";
-    db.crearSesion(createHash("sha256").update(id).digest("hex"), u.id);
-    r = await fetch(url + "/api/asientos/1/aplicar", { method: "POST", headers: { ...REMOTO, ...json, Cookie: `sesion_iasima=${id}` }, body: "{}" });
+    directorio.crearSesion(createHash("sha256").update(id).digest("hex"), u.id);
+    r = await fetch(url + "/api/asientos/1/aplicar", { method: "POST", headers: { ...REMOTO, ...json, Cookie: `sesion_oficina=${id}` }, body: "{}" });
     assert.equal(r.status, 404);
     // localmente (en la PC del servicio) el token alcanza
     r = await fetch(url + "/api/asientos/1/aplicar", { method: "POST", headers: { ...json, Authorization: `Bearer ${TOKEN}` }, body: "{}" });
@@ -131,11 +135,12 @@ test("Primera vez: con el token se crea el primer contable con su contraseña y 
 });
 
 test("Token personal: cada contable crea el suyo con su sesión, el plugin entra con él a su nombre, no escribe en Odoo, se revoca; sin SERVICIO_TOKEN lo remoto funciona con usuarios", async () => {
-  const { db, srv, url } = await levantar({ SERVICIO_TOKEN: TOKEN, PERMITIR_ESCRITURA_ASIENTOS: "si" });
+  const { db, directorio, contable, srv, url } = await levantar({ SERVICIO_TOKEN: TOKEN, PERMITIR_ESCRITURA_ASIENTOS: "si" });
   try {
-    const ana = db.crearUsuario({ correo: "ana@firma.cr", nombre: "Ana", rol: "contable", quien: "prueba" }); db.ponerClave(ana.id, "una-clave-larga");
+    const ana = contable("ana@firma.cr", "Ana", "una-clave-larga");
     const entrar = await fetch(url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
     const sesion = String(entrar.headers.get("set-cookie")).split(";")[0];
+    assert.match(sesion, /^sesion_oficina=/, "una sola cookie para todos los ambientes");
     // con el token del servicio no se crean tokens personales
     const conServicio = await fetch(url + "/api/acceso/tokens", { method: "POST", headers: { ...REMOTO, ...json, Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ nombre: "x" }) });
     assert.equal(conServicio.status, 400);
@@ -164,7 +169,7 @@ test("Token personal: cada contable crea el suyo con su sesión, el plugin entra
   // Sin SERVICIO_TOKEN pero con usuarios: lo remoto pide entrar (401), no se rechaza (403); con contraseña entra
   const dos = await levantar({});
   try {
-    const u = dos.db.crearUsuario({ correo: "ana@firma.cr", nombre: "Ana", rol: "contable", quien: "prueba" }); dos.db.ponerClave(u.id, "una-clave-larga");
+    dos.contable("ana@firma.cr", "Ana", "una-clave-larga");
     const r = await fetch(dos.url + "/api/estado", { headers: REMOTO });
     assert.equal(r.status, 401); assert.equal((await r.json()).entrar, true);
     const entrar = await fetch(dos.url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
@@ -190,11 +195,11 @@ test("Contable de arranque: ADMIN_CORREO crea el contable con contraseña tempor
 });
 
 test("Archivo del plugin para otra persona: un contable con sesión emite el token de otro contable y recibe el oficina-hacienda.json; receptores y tokens no pueden", async () => {
-  const { db, srv, url } = await levantar({});
+  const { directorio, contable, srv, url } = await levantar({});
   try {
-    const ana = db.crearUsuario({ correo: "ana@firma.cr", nombre: "Ana", rol: "contable", quien: "prueba" }); db.ponerClave(ana.id, "una-clave-larga");
-    const beto = db.crearUsuario({ correo: "beto@firma.cr", nombre: "Beto", rol: "contable", quien: "prueba" });
-    const rec = db.crearUsuario({ correo: "cliente@empresa.cr", nombre: "Cliente", rol: "receptor", quien: "prueba" });
+    const ana = contable("ana@firma.cr", "Ana", "una-clave-larga");
+    const beto = contable("beto@firma.cr", "Beto");
+    const rec = contable("cliente@empresa.cr", "Cliente", null, { rol: "receptor" });
     const entrar = await fetch(url + "/api/acceso/clave", { method: "POST", headers: { ...REMOTO, ...json }, body: JSON.stringify({ correo: "ana@firma.cr", clave: "una-clave-larga" }) });
     const sesion = String(entrar.headers.get("set-cookie")).split(";")[0];
     const r = await fetch(url + `/api/usuarios/${beto.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: JSON.stringify({ base: "https://oficina.ejemplo.cr/" }) });
@@ -206,7 +211,7 @@ test("Archivo del plugin para otra persona: un contable con sesión emite el tok
     // el token es de Beto: entra a su nombre y aparece en su lista con quién lo emitió
     const est = await (await fetch(url + "/api/estado", { headers: { ...REMOTO, Authorization: `Bearer ${j.archivo.token}` } })).json();
     assert.equal(est.usuario.correo, "beto@firma.cr");
-    assert.match(db.tokensApi(beto.id)[0].nombre, /emitido por Ana/);
+    assert.match(directorio.tokensApi(beto.id)[0].nombre, /emitido por Ana/);
     // no para receptores, no sin base, no con un token personal en vez de sesión
     assert.equal((await fetch(url + `/api/usuarios/${rec.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: JSON.stringify({ base: "https://o.cr" }) })).status, 400);
     assert.equal((await fetch(url + `/api/usuarios/${beto.id}/plugin`, { method: "POST", headers: { ...REMOTO, ...json, Cookie: sesion }, body: "{}" })).status, 400);
