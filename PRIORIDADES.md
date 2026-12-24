@@ -46,6 +46,11 @@
   desde la tabla `usuarios` de cada ambiente (contraseñas y tokens conservados; los contables con contraseña de hoy
   quedan administradores). **Entrada de la firma** en la raíz con `FIRMA_NOMBRE` («Oficina · AI Tech Umbrella»):
   entrar y elegir ambiente; cada ambiente en `/t/<id>/` con su marca. 175 pruebas; smoke tests de la UI con Playwright.
+  *En `main` (PR #30 + #31, que arregló un import que faltaba en el arranque; `test/arranque.test.js` levanta el servicio
+  de verdad). En producción: `FIRMA_NOMBRE=AI Tech Umbrella`, sin `IASIMA_DOMINIO`; IASIMA en `/t/iasima/`.*
+- **¿Olvidó su contraseña?** (rama `feat/recuperar-contrasena`): enlace de 30 minutos al correo, un solo uso, máximo 3
+  por hora, misma respuesta exista o no el correo; al usarlo se define la nueva, se cierran las sesiones y la persona
+  queda dentro. Funciona en los ambientes y en la entrada de la firma. Requiere SMTP en Railway. 178 pruebas.
 
 ## Estado anterior (18-dic-2026)
 

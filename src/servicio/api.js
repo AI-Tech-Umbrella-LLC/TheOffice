@@ -696,8 +696,44 @@ export function crearApi(opciones) {
     return { ok: true, mensaje: "Si el correo está registrado, el enlace va en camino." };
   }, ["publico"]);
 
+  // --- recuperar contraseña (desde un ambiente o desde la entrada de la firma). Nunca revela si el correo existe.
+  // El correo sale con el SMTP del ambiente; en la raíz, con el del primer ambiente que lo tenga configurado.
+  const cfgCorreo = ctx => (ctx && ctx.cfg.SMTP_HOST && ctx.cfg.SMTP_USER && ctx.cfg.SMTP_PASS) ? ctx.cfg : (contextos.find(c => c.cfg.SMTP_HOST && c.cfg.SMTP_USER && c.cfg.SMTP_PASS) || {}).cfg || null;
+  async function recuperarContrasena({ correo, base, ctx, ip }) {
+    const cfg = cfgCorreo(ctx);
+    if (!cfg) return error(503, "El envío de correo no está configurado en esta Oficina: pídale una contraseña temporal a su contador.");
+    const u = directorio.cuentaPorCorreo(correo);
+    if (u && u.activo) {
+      const token = randomBytes(24).toString("base64url");
+      let vence; try { vence = directorio.crearRestablecimiento(u.id, hash(token), { minutos: 30, ip }); } catch { vence = null; }
+      if (vence) {
+        const enlace = `${String(base || "").replace(/\/+$/, "")}${ctx?.prefijo || ""}/?r=${token}`;
+        const nombre = ctx ? ctx.inquilino.nombre : (firma ? firma.nombre : "la Oficina");
+        try {
+          await enviarCorreo({ cfg, para: u.correo, asunto: `Restablecer su contraseña de la Oficina ${nombre}`,
+            html: `<p>Hola${u.nombre ? " " + esc(u.nombre) : ""}. Alguien pidió restablecer la contraseña de su cuenta en la Oficina ${esc(nombre)}. Si fue usted, entre aquí y elija una contraseña nueva (vale 30 minutos, una sola vez):</p><p><a href="${esc(enlace)}">${esc(enlace)}</a></p><p>Si no fue usted, no haga nada: su contraseña actual sigue igual.</p>`,
+            texto: `Para restablecer su contraseña de la Oficina ${nombre} entre aquí (vale 30 minutos, una sola vez): ${enlace}\nSi no fue usted, no haga nada.` });
+        } catch (e) { log(`recuperar contraseña: no se pudo enviar el correo (${e.message})`); }
+      }
+    }
+    return { ok: true, mensaje: "Si el correo está registrado, el enlace para restablecer la contraseña va en camino. Revise también el correo no deseado." };
+  }
+  ruta("POST", "/api/acceso/recuperar", (q, p, cuerpo, quien, ctx) => recuperarContrasena({ correo: cuerpo.correo, base: cuerpo.base, ctx, ip: ctx.ip || null }), ["publico"]);
+  ruta("GET", "/api/acceso/restablecer", (q) => { const v = directorio.restablecimientoVigente(hash(String(q.token || ""))); return v ? { ok: true, correo: v.correo, nombre: v.nombre } : error(410, "El enlace no es válido, ya se usó o venció. Pida uno nuevo."); }, ["publico"]);
+
   // lista de inquilinos (para el selector cuando hay varios y ninguno se puede deducir)
   const listaInquilinos = () => inquilinos().map(i => ({ ...marcaDe(i), prefijo: `/t/${i.id}` }));
+
+  // Restablecer con el enlace: define la contraseña, cierra las sesiones anteriores y deja a la persona dentro.
+  async function restablecerYEntrar(req, res, { ip, auditarEn = null, vista }) {
+    const cuerpo = await leerCuerpo(req);
+    let u; try { u = directorio.restablecerClave(hash(String(cuerpo.token || "")), cuerpo.clave, { ip }); } catch (e) { intentos.fallo(ip); return responder(res, 400, { error: e.message }); }
+    intentos.limpiar(ip);
+    const id = randomBytes(24).toString("base64url"); directorio.crearSesion(hash(id), u.id);
+    if (auditarEn) auditarEn.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "usuario", u.id, { con: "restablecer contraseña" });
+    res.setHeader("Set-Cookie", `sesion_oficina=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`);
+    return responder(res, 200, { ok: true, usuario: vista(u) });
+  }
 
   // --- la entrada de la firma (raíz del dominio en modo firma): entrar, ver los ambientes propios, salir.
   // Solo habla con el directorio; nada de un ambiente en particular. Si la persona tiene un solo ambiente, la app la
@@ -716,8 +752,11 @@ export function crearApi(opciones) {
     const ambientesDe = u => directorio.ambientesDe(u, todos).map(a => { const i = inquilinos().find(x => x.id === a.inquilino); return { id: a.inquilino, nombre: i?.nombre || a.inquilino, color: i?.color || null, prefijo: `/t/${a.inquilino}`, rol: a.rol }; });
     const vista = u => ({ correo: u.correo, nombre: u.nombre, administrador: Boolean(u.administrador), claveTemporal: Boolean(u.clave_temporal), rol: u.administrador ? "contable" : null, ambientes: ambientesDe(u) });
     const abrir = (u, con) => { const id = randomBytes(24).toString("base64url"); directorio.crearSesion(hash(id), u.id); directorio.auditar(u.nombre ? `${u.nombre} <${u.correo}>` : u.correo, "entrar", "cuenta", u.id, { con, desde: "firma" }); res.setHeader("Set-Cookie", `${nombreSesion}=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${seguro}`); };
-    const entradas = ["/api/acceso/entrar", "/api/acceso/clave"];
+    const entradas = ["/api/acceso/entrar", "/api/acceso/clave", "/api/acceso/recuperar", "/api/acceso/restablecer"];
     if (req.method === "POST" && entradas.includes(pathname) && intentos.bloqueado(ip)) return responder(res, 429, { error: "Demasiados intentos. Espere 15 minutos." });
+    if (pathname === "/api/acceso/recuperar" && req.method === "POST") { const cuerpo = await leerCuerpo(req); const out = await recuperarContrasena({ correo: cuerpo.correo, base: cuerpo.base, ctx: null, ip }); return out.__error ? responder(res, out.__error, { error: out.mensaje }) : responder(res, 200, out); }
+    if (pathname === "/api/acceso/restablecer" && req.method === "GET") { const v = directorio.restablecimientoVigente(hash(String(url.searchParams.get("token") || ""))); return v ? responder(res, 200, { ok: true, correo: v.correo, nombre: v.nombre }) : responder(res, 410, { error: "El enlace no es válido, ya se usó o venció. Pida uno nuevo." }); }
+    if (pathname === "/api/acceso/restablecer" && req.method === "POST") return restablecerYEntrar(req, res, { ip, vista });
     if (pathname === "/api/acceso/clave" && req.method === "POST") {
       const cuerpo = await leerCuerpo(req);
       const u = directorio.verificarClave(cuerpo.correo, cuerpo.clave);
@@ -788,8 +827,9 @@ export function crearApi(opciones) {
         log(`POST con origen ajeno rechazado (${ip}): ${req.headers.origin} → ${url.pathname}`);
         return responder(res, 403, { error: "Origen no permitido." });
       }
-      const entradas = ["/api/entrar", "/api/acceso/entrar", "/api/acceso/clave", "/api/acceso/primero"];
+      const entradas = ["/api/entrar", "/api/acceso/entrar", "/api/acceso/clave", "/api/acceso/primero", "/api/acceso/recuperar", "/api/acceso/restablecer"];
       if (req.method === "POST" && entradas.includes(pathname) && intentos.bloqueado(ip)) return responder(res, 429, { error: "Demasiados intentos. Espere 15 minutos." });
+      ctx.ip = ip;
       // Una sola cookie de sesión para todos los ambientes (Path=/): la persona entra una vez y cambia de ambiente sin volver a entrar.
       const nombreSesion = "sesion_oficina";
       const seguro = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
@@ -851,6 +891,7 @@ export function crearApi(opciones) {
         res.setHeader("Set-Cookie", `${nombreSesion}=; Path=/; HttpOnly; Max-Age=0`);
         return responder(res, 200, { ok: true });
       }
+      if (pathname === "/api/acceso/restablecer" && req.method === "POST") return restablecerYEntrar(req, res, { ip, auditarEn: ctx.db, vista: vistaUsuario });
 
       // ¿Quién es? (1) token de servicio: contable sin nombre fijo; (2) sesión o token personal de una cuenta del directorio.
       const porToken = porBearer || (Boolean(token) && igual(cookie(req, nombreCookie), firmar(token)));

@@ -70,3 +70,30 @@ test("Migración: los usuarios de un ambiente pasan una sola vez; los contables 
   assert.equal(d.tokensApi(victor.id)[0].hash, undefined, "la lista no expone hashes");
   assert.equal(iasima.exportarTokensApi(v.id)[0].hash, hashToken(tok.token));
 });
+
+test("Recuperar contraseña: el enlace vale 30 minutos y una vez; pedir otro anula el anterior; máximo 3 por hora; al usarlo se cierran las sesiones", async () => {
+  const { createHash } = await import("node:crypto");
+  const h = t => createHash("sha256").update(t).digest("hex");
+  const d = new Directorio(":memory:");
+  const ana = d.crearCuenta({ correo: "ana@firma.cr", nombre: "Ana", quien: "p" }); d.ponerClave(ana.id, "clave-vieja-123");
+  d.crearSesion("sesion-1", ana.id);
+  const vence = d.crearRestablecimiento(ana.id, h("tok-1"), { minutos: 30, ip: "1.2.3.4" });
+  assert.ok(vence > new Date().toISOString());
+  assert.deepEqual(d.restablecimientoVigente(h("tok-1")), { correo: "ana@firma.cr", nombre: "Ana" });
+  assert.equal(d.restablecimientoVigente(h("otro")), null);
+  // un segundo pedido anula el primero
+  d.crearRestablecimiento(ana.id, h("tok-2"));
+  assert.equal(d.restablecimientoVigente(h("tok-1")), null, "el anterior ya no sirve");
+  assert.throws(() => d.restablecerClave(h("tok-1"), "clave-nueva-456"), /no es válido/);
+  assert.throws(() => d.restablecerClave(h("tok-2"), "corta"), /10 caracteres/);
+  assert.ok(d.restablecimientoVigente(h("tok-2")), "un intento inválido no gasta el enlace");
+  const u = d.restablecerClave(h("tok-2"), "clave-nueva-456", { ip: "1.2.3.4" });
+  assert.equal(u.correo, "ana@firma.cr"); assert.equal(u.clave_temporal, 0, "la nueva no es temporal");
+  assert.equal(d.verificarClave("ana@firma.cr", "clave-nueva-456").id, ana.id); assert.equal(d.verificarClave("ana@firma.cr", "clave-vieja-123"), null);
+  assert.equal(d.cuentaDeSesion("sesion-1"), null, "las sesiones anteriores se cerraron");
+  assert.throws(() => d.restablecerClave(h("tok-2"), "clave-nueva-789"), /no es válido/, "un enlace no se usa dos veces");
+  // límite por hora: ya van 2 pedidos; el tercero pasa, el cuarto no
+  d.crearRestablecimiento(ana.id, h("tok-3"));
+  assert.throws(() => d.crearRestablecimiento(ana.id, h("tok-4")), /espere una hora/);
+  assert.ok(d.auditoria().some(a => a.accion === "restablecer-clave"));
+});
