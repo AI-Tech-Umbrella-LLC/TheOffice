@@ -94,20 +94,40 @@ test("Conciliación: encuentra los correos done sin asiento en libros", async ()
   assert.equal(odoo.escrituras, 0);
 });
 
-test("Comunicación: redacta un correo por receptor y no envía sin --enviar", async () => {
+test("Comunicación: avisos al cliente en llano y temas internos aparte (Errores 59 y 60 del log del 27-dic); no envía sin --enviar", async () => {
   const raiz = raizTemporal();
-  await recepcion.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: {}, log: silencio, raiz });
+  const datos = instancia();
+  // un documento con el error técnico en inglés que el cliente recibía tal cual (Error 59)
+  const buzon = datos["bdt.invoice.email"], modelo = buzon.find(x => x.state === "error" && /ceiba/.test(x.to_mail));
+  buzon.push({ ...modelo, id: 99001, name: "Factura a otra cédula", e_invoice_name: "otra-cedula.xml",
+    error: "Error de validación: The Tax ID of the receptor is 3101999999 and does not match the Tax ID of the company" });
+  await recepcion.ejecutar({ odoo: new OdooSimulado(datos), cfg: {}, log: silencio, raiz });
   const r = await comunicacion.ejecutar({ cfg: {}, log: silencio, raiz, args: [] });
-  assert.equal(r.totales.correosAfuera, 4);
-  assert.equal(r.totales.correosAdentro, 1);
+  assert.equal(r.totales.correosAfuera, 4, "un aviso por receptor");
   assert.equal(r.totales.enviados, 0);
   assert.equal(r.modo, "borrador");
+  // Error 60: lo interno ya no va al buzón del cliente; es un tema por causa, para la oficina
+  const internos = r.correos.filter(c => c.frente.startsWith("interno:"));
+  assert.deepEqual(internos.map(c => c.frente).sort(), ["interno:cedula-invalida", "interno:duplicado", "interno:en-cola", "interno:periodo-fiscal"]);
+  assert.ok(internos.every(c => c.para === "oficina (interno)"), "ningún tema interno va al correo de un cliente");
+  assert.ok(!r.correos.some(c => c.frente === "adentro"));
+  assert.match(internos.find(c => c.causa === "periodo-fiscal").asunto, /Tema interno — Periodo fiscal cerrado o sin crear: 2 documentos en 1 compañía/);
   const carpeta = readdirSync(join(raiz, "reportes")).find(d => d.startsWith("borradores-victor-"));
   const archivos = readdirSync(join(raiz, "reportes", carpeta));
-  assert.equal(archivos.length, 5);
+  assert.equal(archivos.length, r.correos.length);
   const html = readFileSync(join(raiz, "reportes", carpeta, archivos.find(a => a.includes("afuera-contabilidad_ceiba_cr"))), "utf8");
   assert.match(html, /Bodegas del Valle S\.A\./);
   assert.match(html, /llegó 2 veces/);
+  // Error 59: la causa va en llano, con lo que el cliente tiene que hacer; el texto técnico en inglés no aparece
+  assert.match(html, /Facturas a nombre de otra cédula/);
+  assert.match(html, /Qué pasó:<\/b> El proveedor emitió la factura a una cédula que no es la de la compañía \(puso la 3101999999\)/);
+  assert.match(html, /Qué hacer:<\/b> Pídale al proveedor que la anule con una nota de crédito y la emita de nuevo con la cédula correcta/);
+  assert.ok(!/Tax ID|does not match/.test(html), "sin inglés técnico");
+  assert.ok(!/periodo fiscal/i.test(html), "los periodos fiscales son tema interno: no van en el aviso al cliente");
+  assert.match(html, /Es un tiquete electrónico, no se puede registrar en la contabilidad|Fue rechazada y no entró a la contabilidad/);
+  const interno = readFileSync(join(raiz, "reportes", carpeta, archivos.find(a => a.includes("interno-periodo_fiscal"))), "utf8");
+  assert.match(interno, /Esto no se le envía al cliente/);
+  assert.match(interno, /Abrir \(o crear\) el periodo fiscal/);
 
   // con --enviar pero sin SMTP tampoco sale nada
   const r2 = await comunicacion.ejecutar({ cfg: {}, log: silencio, raiz, args: ["--enviar"] });

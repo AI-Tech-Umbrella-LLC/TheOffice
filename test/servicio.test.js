@@ -63,13 +63,19 @@ test("corridas: Comunicación deja borradores con HTML; un borrador nuevo deja o
   const { db, corridas } = armar();
   await corridas.correr("recepcion", []);
   const r = await corridas.correr("comunicacion", []);
-  assert.equal(r.resumen.correos, 5);
+  assert.equal(r.resumen.correos, 8, "4 avisos al cliente y 4 temas internos (uno por causa; Error 60 del log del 27-dic)");
   const b = db.correos({ estado: "borrador" });
-  assert.equal(b.length, 5);
+  assert.equal(b.length, 8);
+  assert.equal(b.filter(c => c.frente === "afuera").length, 4); assert.equal(b.filter(c => c.frente.startsWith("interno:")).length, 4);
   assert.match(db.correo(b[0].id).html, /<!doctype html>/i);
   await corridas.correr("comunicacion", []);
-  assert.equal(db.correos({ estado: "borrador" }).length, 5);
-  assert.equal(db.correos({ estado: "obsoleto" }).length, 5);
+  assert.equal(db.correos({ estado: "borrador" }).length, 8);
+  assert.equal(db.correos({ estado: "obsoleto" }).length, 8);
+  // un borrador que la corrida siguiente ya no redacta deja de estar pendiente (Error 58: el del dominio viejo)
+  db.registrarCorreos(null, [{ frente: "afuera", para: "rv@dominio-viejo.example", asunto: "x", html: "<p>x</p>", casos: 1, companias: [] }]);
+  const r3 = await corridas.correr("comunicacion", []);
+  assert.equal(r3.resumen.obsoletos, 1);
+  assert.equal(db.correos({ estado: "borrador" }).some(c => c.para === "rv@dominio-viejo.example"), false);
 });
 
 test("cola de aprobaciones: solo lo aprobado se aplica; lo rechazado y lo pendiente no se tocan", async () => {
@@ -260,8 +266,11 @@ test("API: estado, correr, casos, propuestas, correos, token", async () => {
 
     await post("/api/corridas/comunicacion");
     const correos = await get("/api/correos");
-    assert.equal(correos.length, 5);
+    assert.equal(correos.length, 8);
     assert.equal(correos[0].html, undefined, "la lista no trae el HTML");
+    // Error 59: cada caso sale con su causa en llano
+    const conCausa = (await get("/api/casos?frente=adentro&seguimiento=todos")).find(c => /periodo fiscal/.test(c.error || ""));
+    assert.equal(conCausa.causa.titulo, "Periodo fiscal cerrado o sin crear"); assert.match(conCausa.causa.accion, /Abrir \(o crear\) el periodo fiscal/);
     assert.match((await get(`/api/correos/${correos[0].id}`)).html, /doctype/i);
 
     const e1 = await get("/api/estado");
