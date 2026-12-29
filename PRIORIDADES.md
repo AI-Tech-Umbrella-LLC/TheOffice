@@ -41,6 +41,14 @@ Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este or
   Opcional: `COMUNICACION_INTERNO_A` (buzón de la oficina para los temas internos; si falta, usa `REPORTE_PARA` o se leen
   en la Oficina).
 
+- **Cierre de mes y generales** (`fix/log-27dic-cierre-de-mes`; Errores 51, 57 y 61–64): leyenda de símbolos, el título
+  completo al pasar por cada columna abreviada, «Decl. IVA» e «IVA del mes» en vez de dos «IVA», y Recurrentes evalúa el
+  mismo mes que Cierre con la base congelada (por eso su columna salía en «?» para todas) (61); «ver» abre el detalle debajo
+  del renglón del cliente, con botón de cerrar (62); la columna de la compañía queda fija al correr a la derecha (63);
+  «Cerrar el mes» apagado mientras haya pendientes, con el porqué al lado, y todo botón apagado se ve apagado (64);
+  encabezado de la página y títulos de columna fijos en todas las listas (51); «(MH)» en los botones de Hacienda que
+  aprueban, autorizan, rectifican o registran algo ante el Ministerio (57). 183 pruebas.
+
 ## Estado (22-dic-2026)
 
 - Repo en `AI-Tech-Umbrella-LLC/TheOffice` (transferido el 21-dic; `memogrg/TheOffice` redirige). `main` protegido: PR + check

@@ -10,7 +10,7 @@
 // RECURRENTES_MES (el mes a evaluar, AAAA-MM; por omisión el último mes cerrado).
 import { mesDe, sumarMeses, hoyLocal, mediana } from "../lib/meses.js";
 import { Clasificador } from "../clasificador.js";
-import { idDe, nombreDe, rangoMes, r2, leerCuentas } from "../lib/contable.js";
+import { idDe, nombreDe, rangoMes, r2, leerCuentas, mesAEvaluar, ultimaFechaPorCompania } from "../lib/contable.js";
 
 export const meta = {
   id: "recurrentes", nombre: "RECURRENTES", puesto: "Vigila los servicios de cada mes",
@@ -35,7 +35,13 @@ export async function ejecutar({ odoo, cfg, log }) {
   // congelada (ALERTA_REFERENCIA=ultimo-correo).
   const ultimo = facturas.reduce((m, f) => (f.invoice_date > m ? f.invoice_date : m), "");
   const referencia = cfg.ALERTA_REFERENCIA === "ultimo-correo" && ultimo ? ultimo : hoyLocal();
-  const mes = cfg.RECURRENTES_MES || sumarMeses(mesDe(referencia), -1);
+  // Error 61 (log del 27-dic): en Cierre de mes la columna «Recurr.» salía en «?» para todas las compañías porque, con la
+  // base congelada, este agente tomaba el mes anterior a la factura MÁS NUEVA y los demás (Cierre, Estados, Controles…)
+  // el anterior al mes en que la compañía típica dejó de registrar (mediana): evaluaban meses distintos. Ahora usa la
+  // misma referencia que ellos; si no se puede leer (sin apuntes), queda la de antes.
+  let mes = cfg.RECURRENTES_MES || null;
+  if (!mes && cfg.ALERTA_REFERENCIA === "ultimo-correo") { try { mes = mesAEvaluar(cfg, null, await ultimaFechaPorCompania(odoo)); } catch { mes = null; } }
+  if (!mes) mes = sumarMeses(mesDe(referencia), -1);
   const meses = Array.from({ length: ventana }, (_, i) => sumarMeses(mes, i - ventana));   // los N anteriores
   log(`Mes evaluado ${mes}; se miran ${meses[0]} a ${meses[meses.length - 1]}`);
 

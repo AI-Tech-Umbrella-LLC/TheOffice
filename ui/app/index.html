@@ -66,7 +66,8 @@ code{font-family:var(--mono);font-size:.92em;background:var(--neutro-f);padding:
 #nav .cu:empty{display:none}
 .fuera #nav,.fuera .menu,.fuera .yo label,.fuera .yo #quien{display:none}
 #cuerpo{flex:1;min-width:0;padding:20px 28px 40px}
-#barra{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:18px}
+#barra{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:-20px -28px 18px;padding:12px 28px;position:sticky;top:0;z-index:8;background:var(--fondo);border-bottom:1px solid var(--raya)}
+@media (max-width:760px),(max-height:560px){#barra{position:static}}
 #barra .tit{flex:1 1 260px;min-width:0}
 #barra h2{margin:0;font-size:22px;font-weight:700;letter-spacing:-.01em}
 #barra .sub{font-size:13.5px}
@@ -77,7 +78,7 @@ code{font-family:var(--mono);font-size:.92em;background:var(--neutro-f);padding:
 .yo input[readonly]{border-color:transparent;background:transparent;padding-left:2px;font-weight:600;field-sizing:content;min-width:60px;max-width:240px}
 #main{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 #vista{flex:999 1 560px;min-width:0;container-type:inline-size}
-#vivo{flex:1 1 400px;max-width:640px;min-width:0;position:sticky;top:16px}
+#vivo{flex:1 1 400px;max-width:640px;min-width:0;position:sticky;top:calc(var(--barra-h, 0px) + 12px)}
 #vivo[hidden]{display:none}
 #vivo section{padding:14px 16px}
 
@@ -111,7 +112,10 @@ td button.b{min-height:32px;padding:0 12px;font-size:13px}
 select,input.f,textarea.f{font:13.5px var(--m);padding:7px 9px;min-height:36px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);color:var(--tinta)}
 input[type=file]{font:13px var(--m);color:var(--tinta2);max-width:100%}
 input[type=file]::file-selector-button{font:600 13px var(--m);min-height:32px;padding:0 12px;margin-right:10px;border:1px solid var(--sello);border-radius:6px;background:transparent;color:var(--sello);cursor:pointer}
-.tw{overflow-x:auto}
+/* Error 51 (log del 27-dic): el encabezado de la página y los títulos de columna quedan a la vista al bajar por una lista */
+.tw{overflow:auto;max-height:calc(100vh - var(--barra-h, 0px) - 28px)}
+.tw thead th{position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:0;box-shadow:inset 0 -1px 0 var(--borde2)}
+.asiento .tw,.grupo-cli .tw,.al .tw{max-height:none}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;padding:8px 10px 8px 0;font-size:12px;font-weight:600;color:var(--tinta3);border-bottom:1px solid var(--borde2)}
 td{padding:9px 10px 9px 0;border-bottom:1px solid var(--raya);vertical-align:top}
@@ -168,6 +172,7 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
   #nav{display:none;margin-top:10px}
   #lado.abierto #nav{display:flex}
   #cuerpo{padding:16px 14px 32px}
+  #barra{margin:-16px -14px 14px;padding:10px 14px}
   #vivo{position:static;max-width:none}
   td,th{padding-right:8px}
 }
@@ -184,6 +189,17 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
 .bq li.nada{color:var(--tinta3);cursor:default}
 .bqm{display:inline-flex;flex-direction:column;gap:4px;vertical-align:middle}
 .bqm>input{min-height:32px}
+/* Cierre de mes: leyenda de símbolos (61), detalle bajo el renglón (62), compañía fija al correr a la derecha (63), cerrar apagado (64) */
+.leyenda{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 12px;font-size:12.5px;color:var(--tinta2)}
+.leyenda>span{display:inline-flex;align-items:center;gap:6px}
+.fija1>.tw>table>thead>tr>th:first-child,.fija1>.tw>table>tbody>tr:not(.detalle)>td:first-child{position:sticky;left:0;z-index:1;background:var(--panel);box-shadow:inset -1px 0 0 var(--borde2);padding-left:6px;min-width:190px;max-width:260px}
+.fija1>.tw>table>thead>tr>th:first-child{z-index:3}
+.fija1>.tw>table>thead>tr>th,.fija1>.tw>table>tbody>tr:not(.detalle)>td{white-space:nowrap}
+.fija1 tr.detalle{scroll-margin-top:48px}
+.fija1 tr.detalle>td{padding:0 0 10px}
+.cm-det{position:sticky;left:0;width:min(1100px,calc(100vw - 340px));min-width:300px;margin:4px 0 6px 6px;padding:12px 14px;border:1px solid var(--sello);border-radius:6px;background:var(--fondo)}
+.cm-det .tw{max-height:none}
+button.b:disabled{opacity:1;background:var(--neutro-f);border-color:var(--borde2);color:var(--tinta3);cursor:not-allowed}
 .grupo-cli{border:1px solid var(--borde);border-radius:6px;padding:10px 12px;margin-bottom:10px}
 .grupo-cli .cab{margin-bottom:4px}
 .chip a{color:var(--tinta3);text-decoration:none;font-weight:700;margin-left:4px}
@@ -191,7 +207,7 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
 .asiento.viejo{background:var(--fondo);border-style:dashed}
 .asiento .sug{margin-top:6px;padding:8px 10px;border:1px dashed var(--borde2);border-radius:6px;background:var(--fondo)}
 .asiento .sug .b{margin-top:6px}
-.fila.lote{position:sticky;top:0;z-index:5;padding:8px 10px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.fila.lote{position:sticky;top:var(--barra-h, 0px);z-index:5;padding:8px 10px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);box-shadow:0 2px 8px rgba(0,0,0,.08)}
 .fila.lote[hidden]{display:none}
 .al.alto{border-color:var(--alto);background:var(--alto-f)}
 button.ojo{flex:none;min-height:36px;padding:0 10px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);color:var(--tinta2);font:600 12.5px var(--m);cursor:pointer}
@@ -1491,12 +1507,12 @@ function verDeclaracion(id){
     if(["preparada","revisada","cargada"].indexOf(d.estado)>=0){
       acciones+='<button class="b gh" id="hzJuez"'+(S.hacienda&&S.hacienda.parametros.juezIA?'':' disabled title="falta CLAUDE_API_KEY"')+'>Pedir revisión de IA</button> ';
       if(d.desactualizada) acciones+='<button class="b" id="hzActualizar">Tomar las cifras nuevas</button> ';
-      else acciones+='<button class="b" id="hzAprobar">Aprobar</button> ';
+      else acciones+='<button class="b" id="hzAprobar" title="Aprueba que esta declaración se lleve al portal del Ministerio de Hacienda">Aprobar (MH)</button> ';
       acciones+='<button class="b rj" id="hzRechazar">Rechazar</button>';
     }
-    if(d.tipo==="rectificativa" && ["preparada","revisada"].indexOf(d.estado)>=0 && !d.autorizada) acciones=(d.yaAutorice?'<span class="sub">usted ya autorizó; falta otra persona</span> ':'<button class="b" id="hzAutorizar">Autorizar rectificativa ('+(d.autorizaciones||[]).length+'/'+(d.autorizacionesNecesarias||2)+')</button> ')+acciones.replace(/<button class="b" id="hzAprobar">Aprobar<\/button> /,'');
-    if(d.estado==="presentada" && d.tipo!=="rectificativa" && !(d.rectificativas||[]).some(function(r){ return ["presentada","rechazada"].indexOf(r.estado)<0; })) acciones+='<button class="b gh" id="hzRectificar">Rectificar…</button>';
-    if(d.estado==="aprobada") acciones+='<div class="fila" style="margin-top:6px"><input class="f" id="hzNumero" placeholder="número que dio el portal" style="width:220px"><input class="f" id="hzImpPer" placeholder="impuesto determinado (portal)" style="width:190px"><input class="f" id="hzSaldoCT" placeholder="saldo a favor en Cuenta Tributaria" style="width:230px"><input class="f" id="hzRet" placeholder="retenciones de tarjeta" style="width:160px"><input class="f" id="hzPagado" placeholder="monto pagado" style="width:130px"><button class="b" id="hzPresentada">Registrar como presentada</button></div><div class="sub">Lo que muestre el portal al presentar: el saldo de la Cuenta Tributaria pasa al libro de saldos del cliente; lo que no calce con lo esperado queda avisado.</div>';
+    if(d.tipo==="rectificativa" && ["preparada","revisada"].indexOf(d.estado)>=0 && !d.autorizada) acciones=(d.yaAutorice?'<span class="sub">usted ya autorizó; falta otra persona</span> ':'<button class="b" id="hzAutorizar" title="Autoriza que la rectificativa se lleve al portal del Ministerio de Hacienda">Autorizar rectificativa (MH) ('+(d.autorizaciones||[]).length+'/'+(d.autorizacionesNecesarias||2)+')</button> ')+acciones.replace(/<button class="b" id="hzAprobar">Aprobar<\/button> /,'');
+    if(d.estado==="presentada" && d.tipo!=="rectificativa" && !(d.rectificativas||[]).some(function(r){ return ["presentada","rechazada"].indexOf(r.estado)<0; })) acciones+='<button class="b gh" id="hzRectificar" title="Abre una declaración rectificativa ante el Ministerio de Hacienda">Rectificar (MH)…</button>';
+    if(d.estado==="aprobada") acciones+='<div class="fila" style="margin-top:6px"><input class="f" id="hzNumero" placeholder="número que dio el portal" style="width:220px"><input class="f" id="hzImpPer" placeholder="impuesto determinado (portal)" style="width:190px"><input class="f" id="hzSaldoCT" placeholder="saldo a favor en Cuenta Tributaria" style="width:230px"><input class="f" id="hzRet" placeholder="retenciones de tarjeta" style="width:160px"><input class="f" id="hzPagado" placeholder="monto pagado" style="width:130px"><button class="b" id="hzPresentada" title="Deja constancia de que se presentó ante el Ministerio de Hacienda, con su acuse">Registrar como presentada (MH)</button></div><div class="sub">Lo que muestre el portal al presentar: el saldo de la Cuenta Tributaria pasa al libro de saldos del cliente; lo que no calce con lo esperado queda avisado.</div>';
     var ajustes = d.impuesto==="150" ? '<div class="fila" style="margin-top:8px"><span class="sub">Ajustes (sobreviven a las corridas):</span><input class="f" id="ajProp" placeholder="proporción %" style="width:120px" value="'+esc(d.ajustes&&d.ajustes.proporcion!=null?d.ajustes.proporcion:"")+'"><input class="f" id="ajSaldo" placeholder="saldo a favor anterior" style="width:170px" value="'+esc(d.ajustes&&d.ajustes.saldoAnterior!=null?d.ajustes.saldoAnterior:"")+'"><button class="b gh" id="hzAjustar">Guardar ajustes</button></div>'
       : d.impuesto==="102" ? '<div class="fila" style="margin-top:8px"><span class="sub">Ajustes:</span><input class="f" id="ajTarifa" placeholder="tarifa %" style="width:100px" value="'+esc(d.ajustes&&d.ajustes.tarifa!=null?d.ajustes.tarifa:"")+'"><input class="f" id="ajPP" placeholder="pagos parciales" style="width:140px" value="'+esc(d.ajustes&&d.ajustes.pagosParciales!=null?d.ajustes.pagosParciales:"")+'"><input class="f" id="ajRet" placeholder="retenciones" style="width:130px" value="'+esc(d.ajustes&&d.ajustes.retenciones!=null?d.ajustes.retenciones:"")+'"><button class="b gh" id="hzAjustar">Guardar ajustes</button></div>' : '';
     if(["preparada","revisada","rechazada"].indexOf(d.estado)<0) ajustes='';
@@ -1559,7 +1575,7 @@ function importarActivos(probar){
   }; rd.readAsText(f);
 }
 /* ---------- Cierre de mes por cliente ---------- */
-var CORTO = { buzon:"Buzón", periodos:"Periodos", recurrentes:"Recurr.", documentos:"NC", cuentas:"Cuentas", borradores:"Borrad.", bancos:"Bancos", extractos:"Extract.", hacienda:"IVA", puente:"Puente", iva:"IVA", cambiario:"Dif. camb.", diferidos:"Diferid.", depreciacion:"Deprec.", asientos:"Asientos", estados:"Estados", salarios:"Salarios", variacion:"±15 %", costoVentas:"Costo vta.", capitalizacion:"Capitaliz.", retroactivo:"Tardíos", candado:"Candado" };
+var CORTO = { buzon:"Buzón", periodos:"Periodos", recurrentes:"Recurr.", documentos:"NC", cuentas:"Cuentas", borradores:"Borrad.", bancos:"Bancos", extractos:"Extract.", hacienda:"Decl. IVA", puente:"Puente", iva:"IVA del mes", cambiario:"Dif. camb.", diferidos:"Diferid.", depreciacion:"Deprec.", asientos:"Asientos", estados:"Estados", salarios:"Salarios", variacion:"±15 %", costoVentas:"Costo vta.", capitalizacion:"Capitaliz.", retroactivo:"Tardíos", candado:"Candado" };
 var EST_ITEM_CM = { ok:["✓","ok","al día"], pendiente:["!","alto","pendiente"], "sin-datos":["?","critico","sin corrida del mes"], na:["–","neutro","no aplica"], revisado:["✓","neutro","dado por bueno"] };
 var EST_CM = { abierto:["con pendientes","alto"], listo:["listo para cerrar","ok"], cerrado:["cerrado","neutro"] };
 var AGENTES_MES = ["diagnostico","recurrentes","documentos","bancos","extractos","hacienda","cierre","estados","cambiario","diferidos","depreciacion","controles"];
@@ -1642,30 +1658,41 @@ function descargarLibroEeff(id){
   fetch(PREFIJO+"/api/eeff/"+id+"/libro", op).then(function(r){ if(!r.ok) return r.json().then(function(j){ throw new Error(j.error||("HTTP "+r.status)); }); var nombre=(r.headers.get("Content-Disposition")||"").match(/filename="([^"]+)"/); return r.blob().then(function(b){ var a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download=nombre?nombre[1]:"EEFF.xlsx"; document.body.appendChild(a); a.click(); a.remove(); }); }).catch(function(e){ msg(e.message,true); });
 }
 V.cierremes = function(){
-  return '<section><h2>Cierre de mes por cliente</h2><div class="aviso">Junta lo que encontraron los agentes en su última corrida y lo que espera en Aprobaciones. Cada ítem pendiente se resuelve en su pestaña o se <b>da por bueno</b> con una nota (queda en la auditoría). Sin pendientes, el mes del cliente se <b>cierra</b> y queda una foto de la lista. «?» quiere decir que el agente no ha corrido para ese mes.</div>'+
+  return '<section><h2>Cierre de mes por cliente</h2><div class="aviso">Junta lo que encontraron los agentes en su última corrida y lo que espera en Aprobaciones. Cada ítem pendiente se resuelve en su pestaña o se <b>da por bueno</b> con una nota (queda en la auditoría). Sin pendientes, el mes del cliente se <b>cierra</b> y queda una foto de la lista. Pase el cursor por el título de una columna o por un símbolo para ver qué es.</div>'+
+    '<div class="leyenda" aria-label="Qué significa cada símbolo"><span><span class="est ok">✓</span> al día</span><span><span class="est alto">!</span> pendiente: hay algo por resolver</span><span><span class="est critico">?</span> sin datos: el agente no ha corrido para ese mes</span><span><span class="est neutro">–</span> no aplica a esta compañía</span><span><span class="est neutro">✓</span> dado por bueno por una persona, con nota</span></div>'+
     '<div class="fila"><input class="f" type="month" id="cmMes" value="'+esc(S.cmMes||"")+'"><button class="b gh" id="cmVer">Ver</button>'+
-    '<span style="flex:1"></span><button class="b gh" id="cmActualizar">Correr los agentes del mes</button></div><div id="cmTabla">Cargando…</div><div id="cmDetalle"></div></section>';
+    '<span style="flex:1"></span><button class="b gh" id="cmActualizar">Correr los agentes del mes</button></div><div id="cmTabla" class="fija1">Cargando…</div></section>';
 };
 function cargarCierreMes(){ var m=$("#cmMes"); api("/api/cierre-mes"+(m&&m.value?"?mes="+m.value:"")).then(function(r){ S.cm=r; S.cmMes=r.mes; if($("#cmMes")) $("#cmMes").value=r.mes; pintarCierreMes(r); if(S.cmCia) verCierreMes(S.cmCia); }).catch(function(e){ msg(e.message,true); }); }
 function pintarCierreMes(r){
   var el=$("#cmTabla"); if(!el) return; var t=r.totales;
   var h='<div class="tiles">'+tile("Compañías", t.companias, "mes "+r.mes)+tile("Cerradas", t.cerradas, "con su foto")+tile("Listas para cerrar", t.listas, "sin pendientes")+tile("Con pendientes", t.abiertas, "ver detalle")+'</div>';
-  h+=tabla(["Compañía"].concat(r.items.map(function(i){ return CORTO[i.id]||i.id; })).concat(["Estado",""]), r.companias.map(function(c){
+  h+=tabla(["Compañía"].concat(r.items.map(function(i){ return {t:CORTO[i.id]||i.id, title:i.titulo}; })).concat(["Estado",""]), r.companias.map(function(c){
     var celdas=c.items.map(function(i){ var e=EST_ITEM_CM[i.estado]||["·","neutro",i.estado]; return '<span class="est '+e[1]+'" title="'+esc(i.titulo+": "+e[2]+(i.detalle?" — "+i.detalle:"")+(i.revisado?" — "+i.revisado.nota:""))+'">'+e[0]+'</span>'; });
     var ec=EST_CM[c.estado]||[c.estado,"neutro"];
-    return [esc(c.compania)].concat(celdas).concat(['<span class="est '+ec[1]+'">'+esc(ec[0])+'</span>'+(c.pendientes?'<div class="sub">'+c.pendientes+' pendientes</div>':''), '<a href="#" data-cm-cia="'+c.companiaId+'">ver</a>']); }));
+    return [esc(c.compania)].concat(celdas).concat(['<span class="est '+ec[1]+'">'+esc(ec[0])+'</span>'+(c.pendientes?'<div class="sub">'+c.pendientes+' pendientes</div>':''), '<a href="#" data-cm-cia="'+c.companiaId+'" aria-expanded="false">ver</a>']); }));
   el.innerHTML=h;
 }
+// Error 62: el detalle se abre debajo del renglón del cliente, con su botón de cerrar (antes salía al final de la tabla).
+function cerrarDetalleMes(){ S.cmCia=null; var v=document.querySelector("#cmTabla tr.detalle"); if(v) v.remove(); [].forEach.call(document.querySelectorAll("#cmTabla a[data-cm-cia]"), function(a){ a.textContent="ver"; a.setAttribute("aria-expanded","false"); }); }
 function verCierreMes(id){
-  S.cmCia=id; var c=(S.cm.companias||[]).find(function(x){ return String(x.companiaId)===String(id); }); var de=$("#cmDetalle"); if(!c||!de) return;
-  var ec=EST_CM[c.estado]||[c.estado,"neutro"];
-  de.innerHTML='<div style="margin-top:14px;padding:14px;border:1px solid var(--borde);border-radius:6px"><div class="fila"><b>'+esc(c.compania)+' · '+esc(c.mes)+'</b><span class="est '+ec[1]+'">'+esc(ec[0])+'</span>'+
+  var enlace=document.querySelector('#cmTabla a[data-cm-cia="'+id+'"]'), c=(S.cm.companias||[]).find(function(x){ return String(x.companiaId)===String(id); });
+  cerrarDetalleMes(); if(!c||!enlace) return; S.cmCia=id;
+  var fila=enlace.closest("tr"), ec=EST_CM[c.estado]||[c.estado,"neutro"], porQue="";
+  // Error 64: con pendientes el botón de cerrar queda apagado y dice por qué
+  if (c.estado!=="cerrado" && c.pendientes) { var sinDatos=c.items.filter(function(i){ return i.estado==="sin-datos"; }).length, pend=c.pendientes-sinDatos;
+    porQue='<div class="sub" style="flex-basis:100%;text-align:right" id="cmPorQue">No se puede cerrar todavía: '+[pend?n(pend)+" ítem"+(pend===1?"":"s")+" pendiente"+(pend===1?"":"s")+" (!)":"", sinDatos?n(sinDatos)+" sin datos (?): falta correr sus agentes para "+esc(c.mes):""].filter(Boolean).join(" y ")+'. Resuelva cada uno en su pestaña («ir») o delo por bueno con una nota; al quedar todo en ✓ se habilita «Cerrar el mes».</div>'; }
+  var tr=document.createElement("tr"); tr.className="detalle";
+  tr.innerHTML='<td colspan="'+fila.children.length+'"><div class="cm-det"><div class="fila"><b>'+esc(c.compania)+' · '+esc(c.mes)+'</b><span class="est '+ec[1]+'">'+esc(ec[0])+'</span>'+
     (c.cerradoPor?'<span class="sub">cerrado por '+esc(c.cerradoPor)+' · '+fecha(c.cerradoEn)+(c.nota?' · '+esc(c.nota):'')+'</span>':'')+'<span style="flex:1"></span>'+
-    (c.estado==="cerrado"?'<button class="b rj" data-cm-reabrir="'+c.companiaId+'">Reabrir</button>':'<button class="b" data-cm-cerrar="'+c.companiaId+'"'+(c.pendientes?' disabled title="Quedan pendientes"':'')+'>Cerrar el mes</button>')+'</div>'+
+    (c.estado==="cerrado"?'<button class="b rj" data-cm-reabrir="'+c.companiaId+'">Reabrir</button>':'<button class="b" data-cm-cerrar="'+c.companiaId+'"'+(c.pendientes?' disabled aria-describedby="cmPorQue" title="Quedan '+c.pendientes+' pendientes"':'')+'>Cerrar el mes</button>')+
+    '<button class="b gh" data-cm-cerrar-detalle="1" aria-label="Cerrar el detalle de '+esc(c.compania)+'">Cerrar detalle ×</button>'+porQue+'</div>'+
     tabla(["","Ítem","Detalle",""], c.items.map(function(i){ var e=EST_ITEM_CM[i.estado]||["·","neutro",i.estado];
       var acc = c.estado==="cerrado" ? '' : (i.estado==="pendiente"||i.estado==="sin-datos" ? '<a href="#" data-cm-ir="'+esc(i.vista)+'">ir</a> · <a href="#" data-cm-bueno="'+esc(i.id)+'">dar por bueno</a>' : i.estado==="revisado" ? '<a href="#" data-cm-quitar="'+esc(i.id)+'">quitar</a>' : '');
-      return ['<span class="est '+e[1]+'" title="'+esc(e[2])+'">'+e[0]+'</span>', esc(i.titulo), '<span class="sub">'+esc(i.detalle||e[2])+(i.revisado?'<br>Dado por bueno por '+esc(i.revisado.quien)+': '+esc(i.revisado.nota):'')+'</span>', acc]; }))+'</div>';
-  de.scrollIntoView({behavior:"smooth", block:"nearest"});
+      return ['<span class="est '+e[1]+'" title="'+esc(e[2])+'">'+e[0]+'</span>', esc(i.titulo), '<span class="sub">'+esc(i.detalle||e[2])+(i.revisado?'<br>Dado por bueno por '+esc(i.revisado.quien)+': '+esc(i.revisado.nota):'')+'</span>', acc]; }))+'</div></td>';
+  fila.insertAdjacentElement("afterend", tr);
+  enlace.textContent="cerrar"; enlace.setAttribute("aria-expanded","true");
+  tr.scrollIntoView({behavior:"smooth", block:"nearest"});
 }
 function correrAgentesMes(){
   var lista=AGENTES_MES.slice(), b=$("#cmActualizar"); if(b) b.disabled=true;
@@ -1695,7 +1722,7 @@ function tile(k, v, s){ return '<div class="tile"><div class="k">'+esc(k)+'</div
 var NIVELES = { alto:"Alto", critico:"Crítico", ok:"OK", info:"Aviso" };
 function alerta(a){ return '<div class="al '+esc(a.nivel)+'"><div class="t"><span class="est '+esc(a.nivel)+'">'+esc(NIVELES[a.nivel]||a.nivel)+'</span>'+esc(a.texto)+'</div>'+(a.detalle&&a.detalle.length?'<div class="d">'+a.detalle.slice(0,6).map(esc).join("<br>")+'</div>':"")+'</div>'; }
 function tabla(cab, filas){
-  return '<div class="tw"><table><thead><tr>'+cab.map(function(c){ var o=typeof c==="object"?c:{t:c}; return '<th'+(o.n?' class="n"':"")+'>'+esc(o.t)+'</th>'; }).join("")+'</tr></thead><tbody>'+
+  return '<div class="tw"><table><thead><tr>'+cab.map(function(c){ var o=typeof c==="object"?c:{t:c}; return '<th'+(o.n?' class="n"':"")+(o.title?' title="'+esc(o.title)+'"':"")+'>'+(o.title?'<abbr title="'+esc(o.title)+'" style="text-decoration:none;cursor:help">'+esc(o.t)+'</abbr>':esc(o.t))+'</th>'; }).join("")+'</tr></thead><tbody>'+
     filas.map(function(f){ return '<tr>'+f.map(function(c,i){ var o=typeof cab[i]==="object"?cab[i]:{}; var a=i===cab.length-1 && cab[i]===""; return '<td'+(o.n?' class="n"':(a?' class="a"':""))+'>'+c+'</td>'; }).join("")+'</tr>'; }).join("")+'</tbody></table></div>';
 }
 
@@ -1921,9 +1948,10 @@ $("#main").addEventListener("click", function(ev){
     w.document.write('<!doctype html><meta charset="utf-8"><title>'+esc(ci.compania)+' — '+esc(S.estados.mes)+'</title><body style="font:13px Helvetica,Arial,sans-serif;color:#111;max-width:760px;margin:24px auto">'+estadoHtml(ci, S.estados.mes)+'</body>'); w.document.close(); w.focus(); w.print(); }
   else if (t.id==="aIr"){ cargarAsientos(); }
   else if (t.id==="dfIr"){ cargarDiferidos(); }
-  else if (t.id==="cmVer"){ S.cmCia=null; $("#cmDetalle").innerHTML=""; cargarCierreMes(); }
+  else if (t.id==="cmVer"){ S.cmCia=null; cargarCierreMes(); }
+  else if (d.cmCerrarDetalle){ cerrarDetalleMes(); }
   else if (t.id==="cmActualizar"){ if(confirm("Corre "+AGENTES_MES.length+" agentes de solo lectura, uno tras otro (puede tardar unos minutos). ¿Seguir?")) correrAgentesMes(); }
-  else if (d.cmCia){ ev.preventDefault(); verCierreMes(d.cmCia); }
+  else if (d.cmCia){ ev.preventDefault(); if(String(S.cmCia)===String(d.cmCia)) cerrarDetalleMes(); else verCierreMes(d.cmCia); }
   else if (d.cmIr){ ev.preventDefault(); S.vista=d.cmIr; pintar(); }
   else if (d.cmBueno){ ev.preventDefault(); var nb2=prompt("¿Por qué se da por bueno? (queda en la auditoría)", ""); if(!nb2||!nb2.trim()) return;
     api("/api/cierre-mes/"+S.cmCia+"/"+S.cm.mes+"/revisar",{item:d.cmBueno, nota:nb2}).then(cargarCierreMes).catch(function(e){ msg(e.message,true); }); }
@@ -2203,6 +2231,11 @@ function ojo(inp){
   // al enviar el formulario vuelve a quedar oculta (que el navegador no la recuerde como texto)
   if (inp.form) inp.form.addEventListener("submit", function(){ if(inp.type==="text"){ inp.type="password"; b.textContent="Ver"; b.setAttribute("aria-pressed","false"); } });
 }
+// Error 51: alto del encabezado fijo, para que las listas y la barra de «varios a la vez» queden justo debajo.
+function medirBarra(){ var b=$("#barra"); document.documentElement.style.setProperty("--barra-h", (b && getComputedStyle(b).position==="sticky" ? b.offsetHeight : 0)+"px"); }
+window.addEventListener("resize", medirBarra);
+if (window.ResizeObserver) new ResizeObserver(medirBarra).observe($("#barra"));
+medirBarra();
 var mejorarPendiente=false;
 function mejorar(){
   mejorarPendiente=false;

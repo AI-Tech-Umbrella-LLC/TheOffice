@@ -74,6 +74,18 @@ test("Recurrentes: detecta el servicio que faltó en el mes y el que vino con mo
   const r2 = await recurrentes.ejecutar({ odoo: new OdooSimulado({ "account.move": moves }), cfg: { ALERTA_REFERENCIA: "ultimo-correo" }, log: silencio });
   assert.equal(r2.mes, "2026-06");
   assert.equal(r2.faltantes.length, 0);
+  // Error 61 (log del 27-dic): con apuntes en libros, Recurrentes evalúa el MISMO mes que Cierre y los demás (el anterior
+  // al mes en que la compañía típica dejó de registrar), no el anterior a la factura más nueva: si no, en Cierre de mes
+  // su columna salía en «?» para todas las compañías.
+  let nApunte = 0;
+  const apunte = (cia, fecha) => ({ id: ++nApunte, company_id: [cia, `Cía ${cia}`], date: fecha, parent_state: "posted" });
+  const lineas = [apunte(1, "2026-05-20"), apunte(2, "2026-05-28"), apunte(3, "2026-07-01")];     // la mediana cae en mayo; una sola compañía va adelantada
+  const { mesAEvaluar, ultimaFechaPorCompania } = await import("../src/lib/contable.js");
+  const sim = () => new OdooSimulado({ "account.move": moves, "account.move.line": lineas });
+  const delCierre = mesAEvaluar({ ALERTA_REFERENCIA: "ultimo-correo" }, null, await ultimaFechaPorCompania(sim()));
+  const r3 = await recurrentes.ejecutar({ odoo: sim(), cfg: { ALERTA_REFERENCIA: "ultimo-correo" }, log: silencio });
+  assert.equal(delCierre, "2026-04");
+  assert.equal(r3.mes, delCierre, "mismo mes que Cierre");
 });
 
 test("Recurrentes: el gasto de un servicio registrado dos veces (con la factura y con el pago) en el mes", async () => {
