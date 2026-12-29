@@ -111,6 +111,8 @@ export class OdooSimulado {
   #normalizar(valores) {
     const MODELO_DE = { account_id: "account.account", partner_id: "res.partner", company_id: "res.company", move_id: "account.move" };
     const out = { ...valores };
+    // x2many con la orden «reemplazar» ([[6, 0, ids]]): al releer, Odoo devuelve la lista de ids
+    for (const [campo, v] of Object.entries(out)) if (Array.isArray(v) && v.length === 1 && Array.isArray(v[0]) && v[0][0] === 6 && Array.isArray(v[0][2])) out[campo] = [...v[0][2]];
     for (const [campo, modelo] of Object.entries(MODELO_DE)) {
       if (typeof out[campo] !== "number") continue;
       const reg = (this.datos[modelo] || []).find(r => r.id === out[campo]);

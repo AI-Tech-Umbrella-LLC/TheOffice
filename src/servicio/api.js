@@ -35,6 +35,7 @@ import * as activosSrv from "./activos.js";
 import * as cierreMes from "./cierreMes.js";
 import { avance, calendario } from "../lib/diferidos.js";
 import { canonizarCorreo, dominiosEquivalentes } from "../lib/correo.js";
+import { extractosFaltantes } from "../lib/pagos-extracto.js";
 
 // Un contexto por inquilino: { inquilino, db, corridas, programador, director, cfg, raiz }.
 // Por compatibilidad también se acepta un solo contexto suelto (un inquilino "iasima").
@@ -210,56 +211,50 @@ export function crearApi(opciones) {
   });
 
   // --- asientos propuestos (fase 3B): Cierre o el Director los proponen; un contable decide
-  ruta("GET", "/api/asientos", (q, p, c, quien, ctx) => ctx.db.asientos({ estado: q.estado || "abiertos", companiaId: q.compania ? Number(q.compania) : null }));
+  // Filtros (Error 52): estado, compañía, tipo de asiento y número (# de la Oficina o del asiento en Odoo). Cada línea
+  // sale con el número de su cuenta (Error 47).
+  ruta("GET", "/api/asientos", async (q, p, c, quien, ctx) => asientos.conCodigos({ corridas: ctx.corridas,
+    lista: ctx.db.asientos({ estado: q.estado || "abiertos", companiaId: q.compania ? Number(q.compania) : null, tipo: q.tipo || null, numero: q.numero || null }) }));
+  // Error 49: qué estados de cuenta faltan para verificar los pagos pendientes del cierre.
+  ruta("GET", "/api/asientos/extractos-faltantes", async (q, p, c, quien, ctx) => {
+    const pendientes = ctx.db.asientos({ estado: "propuesta", tipo: "cierre", limite: 5000 });
+    if (!pendientes.length) return { companias: 0, faltan: [] };
+    const cias = [...new Set(pendientes.map(a => a.compania_id))];
+    let bancos = [];
+    try {
+      bancos = (await ctx.corridas.crearCliente({ meta: { escribe: false } }).leer("account.journal", "search_read", [[["company_id", "in", cias], ["type", "=", "bank"]], ["name", "company_id"]], {}))
+        .map(d => ({ id: d.id, nombre: d.name, companiaId: Array.isArray(d.company_id) ? d.company_id[0] : d.company_id }));
+    } catch (e) { return { companias: cias.length, faltan: [], sinOdoo: e.message }; }
+    return extractosFaltantes(pendientes, bancos, ctx.db.extractos({ estado: "activo" }));
+  });
+  // Error 55: aprobar, rechazar, cambiar la fecha o la cuenta de varios a la vez.
+  ruta("POST", "/api/asientos/lote", async (q, p, cuerpo, quien, ctx) => {
+    const r = await asientos.enLote({ corridas: ctx.corridas, db: ctx.db, ids: cuerpo.ids, accion: cuerpo.accion, fecha: cuerpo.fecha, codigo: cuerpo.codigo, motivo: cuerpo.motivo, quien });
+    return r.error ? error(r.codigo || 400, r.error) : r;
+  });
   ruta("GET", "/api/asientos/:id/opciones", async (q, p, c, quien, ctx) => {
     const a = ctx.db.asiento(Number(p.id));
     if (!a) return error(404, "No existe ese asiento.");
     return asientos.opciones({ corridas: ctx.corridas, companiaId: a.compania_id });
   });
-  // Elegir el banco de la contrapartida (y con él, el diario) o cambiar la fecha.
+  // Elegir el banco de la contrapartida (y con él, el diario), cambiar la fecha o poner una cuenta por código.
   ruta("POST", "/api/asientos/:id/editar", async (q, p, cuerpo, quien, ctx) => {
-    const a = ctx.db.asiento(Number(p.id));
-    if (!a) return error(404, "No existe ese asiento.");
-    if (a.estado !== "propuesta") return error(409, `El asiento ya está ${a.estado}.`);
-    const cambios = {};
-    if (cuerpo.fecha) { if (!/^\d{4}-\d{2}-\d{2}$/.test(cuerpo.fecha)) return error(400, "Fecha inválida (AAAA-MM-DD)."); cambios.fecha = cuerpo.fecha; }
-    if (cuerpo.diarioId) {
-      const d = (await asientos.opciones({ corridas: ctx.corridas, companiaId: a.compania_id })).find(x => x.id === Number(cuerpo.diarioId));
-      if (!d) return error(400, "Ese diario no es de la compañía.");
-      cambios.diarioId = d.id; cambios.diario = d.nombre;
-      // un pago: el banco del diario elegido pasa a la contrapartida
-      if (d.cuentaId && ["bank", "cash"].includes(d.tipo) && a.lineas.some(l => l.rol === "contrapartida"))
-        cambios.lineas = a.lineas.map(l => l.rol === "contrapartida" ? { ...l, cuentaId: d.cuentaId, cuenta: d.cuenta, editada: true, fuente: `elegido por ${quien}` } : l);
-    }
-    // cuentas por código para las líneas que no la tienen (o las de contrapartida), en el plan de esa compañía
-    if (Array.isArray(cuerpo.cuentas) && cuerpo.cuentas.length) {
-      const r = await asientos.cuentasPorCodigo({ corridas: ctx.corridas, companiaId: a.compania_id, codigos: cuerpo.cuentas.map(c => c.codigo) });
-      const lineas = (cambios.lineas || a.lineas).map(l => ({ ...l }));
-      for (const c of cuerpo.cuentas) {
-        const l = lineas[Number(c.indice)];
-        if (!l || (l.cuentaId && !/^contrapartida/.test(l.rol || ""))) return error(400, `La línea ${Number(c.indice) + 1} no se puede cambiar aquí.`);
-        const cta = r.get(String(c.codigo).trim());
-        if (!cta) return error(400, `La cuenta ${c.codigo} no existe (o está obsoleta) en el plan de ${a.compania}.`);
-        Object.assign(l, { cuentaId: cta.id, cuenta: `${cta.code} ${cta.name}`, editada: true, fuente: `elegida por ${quien}` });
-      }
-      cambios.lineas = lineas;
-    }
-    if (!Object.keys(cambios).length) return error(400, "Nada que cambiar (fecha, diarioId o cuentas).");
-    ctx.db.editarAsiento(a.id, cambios, quien);
-    return ctx.db.asiento(a.id);
+    const r = await asientos.editar({ corridas: ctx.corridas, db: ctx.db, id: p.id, cuerpo: { fecha: cuerpo.fecha, diarioId: cuerpo.diarioId, cuentas: cuerpo.cuentas }, quien });
+    return r.error ? error(r.codigo || 400, r.error) : r.asiento;
+  });
+  // Error 46: usar (o crear y usar) la cuenta sugerida en una línea por definir.
+  ruta("POST", "/api/asientos/:id/cuenta-sugerida", async (q, p, cuerpo, quien, ctx) => {
+    const r = await asientos.usarSugerida({ corridas: ctx.corridas, db: ctx.db, id: p.id, indice: cuerpo.indice, codigo: cuerpo.codigo, nombre: cuerpo.nombre, tipoCuenta: cuerpo.tipoCuenta, quien });
+    return r.error ? error(r.codigo || 400, r.error) : r;
   });
   ruta("POST", "/api/asientos/:id/aprobar", async (q, p, cuerpo, quien, ctx) => {
-    const a = ctx.db.asiento(Number(p.id));
-    if (!a) return error(404, "No existe ese asiento.");
-    if (a.estado !== "propuesta") return error(409, `El asiento ya está ${a.estado}.`);
-    const forma = asientos.revisarForma(a);
-    if (forma.errores.length) return error(400, forma.errores.join(" "));
-    let v = { ok: true, errores: [], avisos: [] };
-    try { v = await asientos.validar(ctx.corridas.crearCliente({ meta: { escribe: false } }), a, { db: ctx.db }); }
-    catch (e) { v.avisos.push(`No se pudo validar contra Odoo ahora: ${e.message}`); }
-    if (!v.ok) return error(400, "No se puede aprobar: " + v.errores.join(" "));
-    ctx.db.decidirAsiento(a.id, "aprobada", quien, cuerpo.nota || null);
-    return { ok: true, avisos: v.avisos, mensaje: asientos.escrituraAsientos(ctx.cfg) ? "Aprobado. Ya se puede crear en Odoo." : "Aprobado. Crearlo en Odoo requiere PERMITIR_ESCRITURA_ASIENTOS=si." };
+    const r = await asientos.aprobar({ corridas: ctx.corridas, db: ctx.db, id: p.id, quien, nota: cuerpo.nota || null });
+    return r.error ? error(r.codigo || 400, r.error) : r;
+  });
+  // Error 54: «Sí, registrarlo como se propone» (transferencias propias, intereses y cargos del extracto).
+  ruta("POST", "/api/asientos/:id/registrar", async (q, p, cuerpo, quien, ctx) => {
+    const r = await asientos.registrar({ corridas: ctx.corridas, db: ctx.db, id: p.id, quien });
+    return r.error ? error(r.codigo || 400, r.error) : r;
   });
   ruta("POST", "/api/asientos/:id/rechazar", (q, p, cuerpo, quien, ctx) => ({ ok: ctx.db.decidirAsiento(Number(p.id), "rechazada", quien, cuerpo.motivo || null) }));
   ruta("POST", "/api/asientos/:id/aplicar", async (q, p, cuerpo, quien, ctx) => {

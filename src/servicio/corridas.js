@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { Odoo } from "../odoo.js";
 import { apartarBloqueados } from "./asientos.js";
+import { verificarPagos } from "../lib/pagos-extracto.js";
 import { OdooSimulado } from "../odoo-simulado.js";
 import * as recepcion from "../agents/recepcion.js";
 import * as conciliacion from "../agents/conciliacion.js";
@@ -71,6 +72,8 @@ export class Corridas {
       r.bitacora = bitacora;
       r.corridaId = corridaId;
       r.quienPide = quienPide;
+      // Error 48: los pagos que propone Cierre se buscan en los extractos cargados antes de dejarlos en la cola
+      if (quien === "cierre" && Array.isArray(r.asientosSugeridos) && r.asientosSugeridos.length && !r.errorAsientos) await this.#verificarPagos(r, odoo, log);
       if (Array.isArray(r.asientosSugeridos) && r.asientosSugeridos.length) await apartarBloqueados({ odoo, db: this.db, r, log });
       const resumen = this.#persistir(quien, corridaId, r, args);
       // Fase 4: lo nuevo de un tipo × compañía con autonomía se aprueba solo (si pasa las validaciones).
@@ -87,6 +90,25 @@ export class Corridas {
     } finally {
       this.enCurso = null;
     }
+  }
+
+  // Pagos pendientes del cierre contra los extractos de la compañía: fecha, monto y banco salen del extracto si el
+  // pago está; si no aparece (o no hay extractos), el asiento se propone igual con el aviso que corresponde.
+  async #verificarPagos(r, odoo, log) {
+    try {
+      const extractos = this.db.extractos({ estado: "activo" });
+      const lineas = extractos.length ? this.db.lineasExtracto({ estados: ["pendiente"], limite: 50000 }) : [];
+      const cuentasDeBanco = new Map();
+      const ids = [...new Set(extractos.map(e => e.diario_id))];
+      if (ids.length) try {
+        for (const d of await odoo.leer("account.journal", "search_read", [[["id", "in", ids]], ["name", "default_account_id"]], {}))
+          if (Array.isArray(d.default_account_id)) cuentasDeBanco.set(d.id, { cuentaId: d.default_account_id[0], cuenta: d.default_account_id[1] });
+      } catch (e) { log(`sin leer las cuentas de los bancos: ${e.message}`); }
+      const v = verificarPagos(r.asientosSugeridos, { extractos, lineas, cuentasDeBanco, mes: r.mes });
+      r.asientosSugeridos = v.asientos;
+      r.pagosContraExtractos = v.resumen;
+      log(`pagos contra extractos: ${v.resumen.hallados} hallados, ${v.resumen.noAparecen} no aparecen, ${v.resumen.sinExtractos} sin extractos cargados`);
+    } catch (e) { log(`sin verificar pagos contra extractos: ${e.message}`); }
   }
 
   // Lo que cada agente deja en la base de datos.

@@ -184,6 +184,13 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
 .bq li.nada{color:var(--tinta3);cursor:default}
 .bqm{display:inline-flex;flex-direction:column;gap:4px;vertical-align:middle}
 .bqm>input{min-height:32px}
+.asiento{border:1px solid var(--borde);border-radius:6px;padding:10px 12px;margin-bottom:10px}
+.asiento.viejo{background:var(--fondo);border-style:dashed}
+.asiento .sug{margin-top:6px;padding:8px 10px;border:1px dashed var(--borde2);border-radius:6px;background:var(--fondo)}
+.asiento .sug .b{margin-top:6px}
+.fila.lote{position:sticky;top:0;z-index:5;padding:8px 10px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.fila.lote[hidden]{display:none}
+.al.alto{border-color:var(--alto);background:var(--alto-f)}
 button.ojo{flex:none;min-height:36px;padding:0 10px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);color:var(--tinta2);font:600 12.5px var(--m);cursor:pointer}
 button.ojo:hover{color:var(--tinta);border-color:var(--sello)}
 </style>
@@ -846,12 +853,33 @@ function pintarCasos(lista){
       c.seguimiento==="abierto" ? '<button class="b gh" data-resolver="'+c.id+'">Resuelto</button>' : '<button class="b gh" data-reabrir="'+c.id+'">Reabrir</button>'];
   }));
 }
+// Tipos de asiento propuesto (Error 52 del log del 27-dic): de dónde salió cada uno.
+var TIPOS_ASIENTO = [["cierre","Pagos pendientes del cierre"],["cambiario","Diferencial cambiario"],["diferidos","Diferidos"],["depreciacion","Depreciación"],["extractos","Extracto bancario (todos)"],
+  ["extractos-transferencia","Extracto: transferencias propias"],["extractos-cargos","Extracto: cargos bancarios"],["extractos-intereses","Extracto: intereses"],["director","Dictados al Director o a mano"]];
+var NOMBRE_TIPO = { cierre:"Cierre", cambiario:"Diferencial cambiario", diferidos:"Diferidos", depreciacion:"Depreciación", extractos:"Extracto bancario", "extractos-transferencia":"Transferencia entre cuentas propias",
+  "extractos-cargos":"Cargos bancarios", "extractos-intereses":"Intereses ganados", director:"Dictado al Director" };
+var REGISTRO_DIRECTO = ["extractos-transferencia","extractos-intereses","extractos-cargos"];
+var SIGNO_MONEDA = { CRC:"₡", USD:"US$", EUR:"€" };
+function signoDe(m){ m=String(m||"CRC").toUpperCase(); return SIGNO_MONEDA[m] || (m+" "); }
+function plata(x, moneda){ return signoDe(moneda)+Number(x||0).toLocaleString("es-CR",{minimumFractionDigits:2,maximumFractionDigits:2}); }
 V.aprobaciones = function(){
-  var e=S.estado||{};
+  var e=S.estado||{}, fa=S.filtrosAsientos||(S.filtrosAsientos={estado:"abiertos",tipo:"",compania:"",numero:""});
   return '<section><h2>Asientos propuestos</h2>'+
-    '<div class="aviso">Asientos de diario sin comprobante electrónico (no pasan por Hacienda). Los propone <b>Cierre</b> para liquidar lo que arrastra (salarios, CCSS, IVA, retenciones), con la cuenta de banco que esa cuenta usó en sus pagos anteriores, o se dictan al Director. Revise el monto y la fecha contra el estado de cuenta, elija el banco si dice «por definir», y apruebe. '+
+    '<div class="aviso">Asientos de diario sin comprobante electrónico (no pasan por Hacienda). Los propone <b>Cierre</b> para liquidar lo que arrastra (salarios, CCSS, IVA, retenciones), con la cuenta de banco que esa cuenta usó en sus pagos anteriores, o se dictan al Director. Si los extractos del banco están cargados, el pago se busca ahí y el asiento toma su fecha y su banco; si no, revise el monto y la fecha contra el estado de cuenta, elija el banco si dice «por definir», y apruebe. '+
       (e.escrituraAsientos?'Crear en Odoo está <b>habilitado</b>'+(e.publicarAsientos?' y se publican al crearse.':'; se crean en <b>borrador</b> para revisarlos en Odoo.'):'Crear en Odoo está <b>bloqueado</b> (PERMITIR_ESCRITURA_ASIENTOS): por ahora solo se aprueban.')+'</div>'+
-    '<div class="fila"><select id="aEstado"><option value="abiertos">por decidir y aprobados</option><option value="propuesta">por decidir</option><option value="aprobada">aprobados</option><option value="aplicada">creados en Odoo</option><option value="rechazada">rechazados</option><option value="fallo">con fallo</option><option value="obsoleta">obsoletos</option><option value="todos">todos</option></select><button class="b gh" id="aIr">Ver</button></div>'+
+    '<div id="aExtractos"></div>'+
+    '<div class="fila" id="aFiltros">'+
+      '<select id="aEstado" aria-label="Estado">'+[["abiertos","por decidir y aprobados"],["propuesta","por decidir"],["aprobada","aprobados"],["aplicada","creados en Odoo"],["rechazada","rechazados"],["fallo","con fallo"],["obsoleta","obsoletos"],["todos","todos"]].map(function(o){ return '<option value="'+o[0]+'"'+(fa.estado===o[0]?" selected":"")+'>'+o[1]+'</option>'; }).join("")+'</select>'+
+      '<select id="aTipo" aria-label="Tipo de asiento"><option value="">todos los tipos</option>'+TIPOS_ASIENTO.map(function(o){ return '<option value="'+o[0]+'"'+(fa.tipo===o[0]?" selected":"")+'>'+o[1]+'</option>'; }).join("")+'</select>'+
+      '<select id="aCia" aria-label="Compañía"><option value="">todas las compañías</option>'+S.companias.map(function(c){ return '<option value="'+c.id+'"'+(String(c.id)===String(fa.compania)?" selected":"")+'>'+esc(c.name)+'</option>'; }).join("")+'</select>'+
+      '<span class="bq" style="min-width:150px"><input class="f" id="aNumero" placeholder="número (# o de Odoo)" aria-label="Número del asiento: el # de la Oficina o el de Odoo" value="'+esc(fa.numero||"")+'"><button type="button" class="x" id="aNumeroX" aria-label="Limpiar el número" title="Limpiar"'+(fa.numero?'':' hidden')+'>×</button></span>'+
+      '<button class="b gh" id="aIr">Ver</button></div>'+
+    '<div class="fila lote" id="aLote" hidden><label style="display:inline-flex;align-items:center;gap:6px;font-weight:600"><input type="checkbox" id="aTodos"> <span id="aCuantos">0 seleccionados</span></label>'+
+      '<button class="b" data-lote="aprobar">Aprobar</button><button class="b rj" data-lote="rechazar">Rechazar</button>'+
+      '<input class="f" type="date" id="aLoteFecha" aria-label="Fecha nueva para los seleccionados"><button class="b gh" data-lote="fecha">Cambiar fecha</button>'+
+      '<input class="f" id="aLoteCodigo" placeholder="código de cuenta" style="width:150px" aria-label="Código de cuenta para la línea por definir o la contrapartida"><button class="b gh" data-lote="cuenta">Cambiar cuenta</button>'+
+      (e.escrituraAsientos?'<button class="b gh" data-lote="registrar" title="Transferencias propias, intereses y cargos bancarios del extracto">Registrar como se proponen</button>':'')+
+      '<span class="sub" style="flex-basis:100%">Lo que elija se aplica a los asientos marcados. La cuenta va a la línea «por definir» (o a la única contrapartida) de cada uno, buscada por código en el plan de su compañía.</span></div>'+
     '<div id="asientosTabla">Cargando…</div></section>'+
     '<section><h2>Cambios al plan de cuentas — varias compañías a la vez</h2>'+
     '<div class="aviso">Renombrar, recodificar, crear o marcar obsoleta una cuenta en muchos clientes de una vez. La previsualización muestra qué pasa en cada compañía: dónde el código es otra cuenta, dónde no existe, dónde el código nuevo ya está ocupado. Excluya lo que no corresponda y apruebe. '+
@@ -882,24 +910,113 @@ V.aprobaciones = function(){
     '<button class="b" id="pAplicar">Aplicar en Odoo</button></div><div id="propTabla">Cargando…</div></section>';
 };
 var EST_ASIENTO = { propuesta:["por decidir","alto"], aprobada:["aprobado","ok"], aplicada:["en Odoo","ok"], rechazada:["rechazado","neutro"], fallo:["fallo","critico"], obsoleta:["obsoleto","neutro"] };
-function cargarAsientos(){ var s=$("#aEstado"); api("/api/asientos?estado="+(s?s.value:"abiertos")).then(pintarAsientos).catch(function(e){ msg(e.message,true); }); }
+function cargarAsientos(){
+  var f=S.filtrosAsientos||(S.filtrosAsientos={estado:"abiertos",tipo:"",compania:"",numero:""});
+  if ($("#aEstado")) { f.estado=$("#aEstado").value; f.tipo=$("#aTipo").value; f.compania=$("#aCia").value; f.numero=$("#aNumero").value.trim(); }
+  var q=["estado="+encodeURIComponent(f.estado||"abiertos")]; if(f.tipo) q.push("tipo="+encodeURIComponent(f.tipo)); if(f.compania) q.push("compania="+encodeURIComponent(f.compania)); if(f.numero) q.push("numero="+encodeURIComponent(f.numero));
+  api("/api/asientos?"+q.join("&")).then(pintarAsientos).catch(function(e){ msg(e.message,true); });
+}
+// Error 49: al entrar, qué estados de cuenta faltan para verificar los pagos pendientes del cierre.
+function cargarExtractosFaltantes(){
+  var el=$("#aExtractos"); if(!el) return;
+  api("/api/asientos/extractos-faltantes").then(function(j){
+    if (!j.companias) { el.innerHTML=""; return; }
+    var f=j.faltan||[];
+    el.innerHTML='<div class="al'+(f.length?" alto":"")+'" role="note"><div class="t">'+(f.length?'Faltan estados de cuenta para verificar los pagos':'Los estados de cuenta del periodo están cargados')+'</div>'+
+      '<div class="d">Para que cada pago pendiente se verifique contra el banco, tienen que estar cargados en <a href="#" data-ir="extractos">Extractos</a> <b>todos</b> los estados de cuenta del periodo (todas las cuentas de cada compañía, desde el mes del cierre). '+
+      (j.sinOdoo?'No se pudo consultar en Odoo qué bancos tiene cada compañía.':f.length?'Faltan en '+n(new Set(f.map(function(x){ return x.companiaId; })).size)+' de '+n(j.companias)+' compañías con pagos por decidir:':'Las '+n(j.companias)+' compañías con pagos por decidir los tienen.')+'</div>'+
+      (f.length?'<details style="margin-top:6px"'+(f.length<=6?' open':'')+'><summary class="sub" style="cursor:pointer">Ver cuáles ('+n(f.length)+')</summary>'+tabla(["Compañía","Desde","Falta el extracto de"], f.slice(0,200).map(function(x){ return [esc(x.compania), esc(x.mes), x.sinBancos?'<span class="sub">no tiene diarios de banco en Odoo</span>':esc(x.bancos.join(", "))+(x.de&&x.bancos.length<x.de?' <span class="sub">('+x.bancos.length+' de '+x.de+' cuentas)</span>':'')]; }))+'</details>':'')+'</div>';
+  }).catch(function(){ el.innerHTML=""; });
+}
+// Por qué quedó obsoleto uno viejo que no guardó su explicación (Error 56).
+function porQueObsoleto(a){
+  return a.nota || (a.origen==="cierre" ? "Obsoleto: en una corrida posterior la cuenta ya no arrastraba saldo (el pago quedó registrado en Odoo o la cuenta se liquidó). No hay que hacer nada con este."
+    : a.origen==="extractos" ? "Obsoleto: en una corrida posterior esos movimientos del extracto ya estaban en libros, se ignoraron o el extracto se anuló. No hay que hacer nada con este."
+    : "Obsoleto: una propuesta más reciente lo reemplazó o la corrida dejó de proponerlo. No hay que hacer nada con este.");
+}
+var PAGO_ASIENTO = { hallado:["pago hallado en el extracto","ok"], "no-aparece":["el pago no aparece en los extractos","alto"], "sin-extractos":["sin extractos cargados","neutro"] };
+function cuentaConNumero(l){
+  var nombre=String(l.cuenta||""), cod=l.codigo||"";
+  if (cod && nombre.indexOf(cod)===0) nombre=nombre.slice(cod.length).replace(/^[\s·-]+/,"");
+  return (cod?'<b class="mono">'+esc(cod)+'</b> ':'')+esc(nombre);
+}
+function tarjetaAsiento(a){
+  var e=EST_ASIENTO[a.estado]||[a.estado,"neutro"], esc2=S.estado.escrituraAsientos;
+  var faltaBanco = a.lineas.some(function(l){ return !l.cuentaId && l.rol==="contrapartida"; }) && a.origen!=="cambiario";
+  var monedaLinea = (a.lineas.find(function(l){ return l.moneda && l.montoMoneda; })||{}).moneda || null;
+  var enMoneda = monedaLinea ? a.lineas.reduce(function(t,l){ return t+(Number(l.montoMoneda)>0?Number(l.montoMoneda):0); },0) : 0;
+  var directo = REGISTRO_DIRECTO.indexOf(a.tipo)>=0;
+  var acciones = a.estado==="propuesta" ? '<button class="b gh" data-elegir-banco="'+a.id+'">'+(a.porDefinir?(faltaBanco?"Elegir banco":"Completar"):(a.origen==="cierre"?"Cambiar banco o fecha":a.origen==="extractos"?"Cambiar cuenta o fecha":"Cambiar fecha o diario"))+'</button> '+
+        (a.porDefinir?'':(directo?'<button class="b" data-registrar-asiento="'+a.id+'"'+(esc2?'':' disabled title="La Oficina todavía no puede crear asientos en Odoo (PERMITIR_ESCRITURA_ASIENTOS). Por ahora apruébelo."')+'>Sí, registrarlo como se propone</button> ':'')+'<button class="b'+(directo&&esc2?' gh':'')+'" data-aprobar-asiento="'+a.id+'">Aprobar</button> ')+'<button class="b rj" data-rechazar-asiento="'+a.id+'">Rechazar</button>'+
+        (directo&&!esc2&&!a.porDefinir?'<span class="sub" style="flex-basis:100%">«Sí, registrarlo como se propone» lo crea en Odoo en un paso; se activa cuando la firma habilite que la Oficina cree asientos (PERMITIR_ESCRITURA_ASIENTOS). Mientras tanto, apruébelo y queda listo.</span>':'')
+    : a.estado==="aprobada" ? (esc2?'<button class="b" data-aplicar-asiento="'+a.id+'">Crear en Odoo</button>':'<span class="sub">Aprobado. Crear en Odoo requiere PERMITIR_ESCRITURA_ASIENTOS=si.</span>')
+    : a.estado==="obsoleta" ? ''
+    : a.move_name ? '<span class="sub">Asiento '+esc(a.move_name)+(a.resultado&&a.resultado.estadoOdoo?' ('+esc(a.resultado.estadoOdoo==="posted"?"publicado":"borrador")+')':'')+'</span>'
+    : a.resultado&&a.resultado.error ? '<span class="sub" style="color:var(--critico)">'+esc(a.resultado.error)+'</span>' : (a.nota?'<span class="sub">'+esc(a.nota)+'</span>':'');
+  var pago = a.pago && PAGO_ASIENTO[a.pago.estado] && a.estado==="propuesta" ? '<span class="est '+PAGO_ASIENTO[a.pago.estado][1]+'">'+PAGO_ASIENTO[a.pago.estado][0]+'</span>' : '';
+  var cab=["Cuenta","Descripción"]; if(monedaLinea) cab.push({t:"En "+signoDe(monedaLinea).trim(),n:1}); cab.push({t:"Débito ₡",n:1},{t:"Crédito ₡",n:1});
+  return '<div class="asiento'+(a.estado==="obsoleta"?" viejo":"")+'" data-asiento="'+a.id+'">'+
+    '<div class="fila" style="margin-bottom:4px">'+(a.estado==="propuesta"?'<input type="checkbox" data-sel-asiento="'+a.id+'" aria-label="Seleccionar el asiento #'+a.id+' de '+esc(a.compania)+'"'+(S.selAsientos&&S.selAsientos[a.id]?" checked":"")+'>':'')+
+      '<b>'+esc(a.compania)+'</b><span class="est '+e[1]+'">'+esc(e[0])+'</span>'+pago+'<span class="sub">#'+a.id+' · '+esc(a.fecha)+(a.reversa?' · se revierte el '+esc(a.reversa):'')+' · diario '+esc(a.diario||"por definir")+' · '+esc(NOMBRE_TIPO[a.tipo]||a.propuso)+'</span><span style="flex:1"></span>'+
+      '<b class="mono">'+(monedaLinea?esc(plata(enMoneda, monedaLinea))+' <span class="sub" style="font-weight:400">= </span>':'')+'₡'+n(a.total)+'</b></div>'+
+    (a.estado==="obsoleta"?'<div class="sub" style="margin:2px 0 6px"><b>Por qué está obsoleto:</b> '+esc(porQueObsoleto(a).replace(/^Obsoleto( desde el [\d-]+)?: /,function(m,d){ return d?("Desde el"+d.slice(9)+": "):""; }))+'</div>':'')+
+    '<div style="font-size:13px">'+esc(a.referencia||"")+'</div><div class="sub" style="margin-bottom:6px">'+esc(a.motivo||"")+'</div>'+
+    tabla(cab, a.lineas.map(function(l,i){
+      var sg = !l.cuentaId && l.sugerencia && a.estado==="propuesta" ? sugerenciaCuenta(a, l, i) : '';
+      var f=[(l.cuentaId?cuentaConNumero(l):'<span class="est alto">'+esc(l.cuenta)+'</span>')+(l.fuente&&!sg?'<div class="sub">'+esc(l.fuente)+'</div>':'')+sg, '<span class="sub">'+esc(l.descripcion||"")+'</span>'];
+      if(monedaLinea) f.push(l.montoMoneda?esc(plata(Math.abs(l.montoMoneda), l.moneda||monedaLinea)):"");
+      f.push(l.debito?n(l.debito):"", l.credito?n(l.credito):""); return f; }))+
+    (a.aviso&&a.estado==="propuesta"?'<div class="sub" style="margin:6px 0">'+esc(a.aviso)+(a.pago&&a.pago.estado==="no-aparece"&&/créditos fiscales/.test(a.aviso)?' <a href="#" data-ir="hacienda">Ir a Hacienda</a>':'')+'</div>':'')+
+    (acciones?'<div class="fila" style="margin:8px 0 0">'+acciones+'</div>':'')+'<div id="ed-'+a.id+'"></div></div>';
+}
+// Error 46: la cuenta que usan los demás clientes, para usarla o crearla sin salir de la tarjeta.
+function sugerenciaCuenta(a, l, i){
+  var s=l.sugerencia, puede=S.estado.escrituraCuentas;
+  if (s.existe) return '<div class="sug"><div class="sub">Esta compañía no la tiene configurada, pero ya está en su plan la que usan '+n(s.usadaPor)+' de '+n(s.de)+' clientes: <b class="mono">'+esc(s.existe.codigo)+'</b> '+esc(s.existe.nombre)+'.</div>'+
+    '<button class="b gh" data-usar-sugerida="'+a.id+'" data-indice="'+i+'">Usar esta cuenta</button></div>';
+  return '<div class="sug"><div class="sub">Esta compañía no la tiene. Sugerida, como la tienen '+n(s.usadaPor)+' de '+n(s.de)+' clientes (puede cambiar el número o el nombre):</div>'+
+    '<div class="fila" style="margin:4px 0 0"><input class="f mono" data-sug-codigo="'+i+'" value="'+esc(s.codigo)+'" style="width:130px" aria-label="Número de la cuenta a crear"><input class="f" data-sug-nombre="'+i+'" value="'+esc(s.nombre)+'" style="flex:1;min-width:220px" aria-label="Nombre de la cuenta a crear">'+
+    '<button class="b gh" data-usar-sugerida="'+a.id+'" data-indice="'+i+'" data-crear="1">'+(puede?"Crear la cuenta y usarla":"Dejar aprobada su creación")+'</button></div>'+
+    '<div class="sub">'+(puede?'Se crea en el plan de esta compañía en Odoo y entra a este asiento.':'La Oficina todavía no puede crear cuentas en Odoo (PERMITIR_ESCRITURA_CUENTAS): queda aprobada en «Cambios al plan de cuentas» y se ejecuta cuando se habilite. Si ya existe con otro número, use «Completar» y escriba su código.')+' Regla de la firma: no se crean cuentas si ya hay una equivalente.</div></div>';
+}
 function pintarAsientos(lista){
   var el=$("#asientosTabla"); if(!el) return; S.asientos=lista;
-  if(!lista.length){ el.innerHTML='<div class="sub">Nada aquí. Los propone Cierre al correr (Hallazgos) o se dictan al Director: «registrá el pago de la CCSS de enero de [compañía] contra el BNCR».</div>'; return; }
-  el.innerHTML = lista.map(function(a){ var e=EST_ASIENTO[a.estado]||[a.estado,"neutro"];
-    var faltaBanco = a.lineas.some(function(l){ return !l.cuentaId && l.rol==="contrapartida"; }) && a.origen!=="cambiario";
-    var acciones = a.estado==="propuesta" ? '<button class="b gh" data-elegir-banco="'+a.id+'">'+(a.porDefinir?(faltaBanco?"Elegir banco":"Completar"):(a.origen==="cierre"?"Cambiar banco o fecha":a.origen==="extractos"?"Cambiar cuenta o fecha":"Cambiar fecha o diario"))+'</button> '+(a.porDefinir?'':'<button class="b" data-aprobar-asiento="'+a.id+'">Aprobar</button> ')+'<button class="b rj" data-rechazar-asiento="'+a.id+'">Rechazar</button>'
-      : a.estado==="aprobada" ? (S.estado.escrituraAsientos?'<button class="b" data-aplicar-asiento="'+a.id+'">Crear en Odoo</button>':'<span class="sub">Aprobado. Crear en Odoo requiere PERMITIR_ESCRITURA_ASIENTOS=si.</span>')
-      : a.move_name ? '<span class="sub">Asiento '+esc(a.move_name)+(a.resultado&&a.resultado.estadoOdoo?' ('+esc(a.resultado.estadoOdoo==="posted"?"publicado":"borrador")+')':'')+'</span>'
-      : a.resultado&&a.resultado.error ? '<span class="sub" style="color:var(--critico)">'+esc(a.resultado.error)+'</span>' : (a.nota?'<span class="sub">'+esc(a.nota)+'</span>':'');
-    return '<div style="border:1px solid var(--borde);border-radius:6px;padding:10px 12px;margin-bottom:10px">'+
-      '<div class="fila" style="margin-bottom:4px"><b>'+esc(a.compania)+'</b><span class="est '+e[1]+'">'+esc(e[0])+'</span><span class="sub">#'+a.id+' · '+esc(a.fecha)+(a.reversa?' · se revierte el '+esc(a.reversa):'')+' · diario '+esc(a.diario||"por definir")+' · '+esc(a.origen==="cierre"?"Cierre":a.origen==="cambiario"?"Diferencial cambiario":a.origen==="diferidos"?"Diferidos":a.origen==="depreciacion"?"Depreciación":a.origen==="extractos"?"Extracto bancario":a.propuso)+'</span><span style="flex:1"></span><b class="mono">'+n(a.total)+'</b></div>'+
-      '<div style="font-size:13px">'+esc(a.referencia||"")+'</div><div class="sub" style="margin-bottom:6px">'+esc(a.motivo||"")+'</div>'+
-      tabla(["Cuenta","Descripción",{t:"Débito",n:1},{t:"Crédito",n:1}], a.lineas.map(function(l){
-        return [(l.cuentaId?esc(l.cuenta):'<span class="est alto">'+esc(l.cuenta)+'</span>')+(l.fuente?'<div class="sub">'+esc(l.fuente)+'</div>':''), '<span class="sub">'+esc(l.descripcion||"")+'</span>', l.debito?n(l.debito):"", l.credito?n(l.credito):""]; }))+
-      (a.aviso&&a.estado==="propuesta"?'<div class="sub" style="margin:6px 0">'+esc(a.aviso)+'</div>':'')+
-      '<div class="fila" style="margin:8px 0 0">'+acciones+'</div><div id="ed-'+a.id+'"></div></div>';
-  }).join("");
+  var sel=S.selAsientos||{}; S.selAsientos={}; lista.forEach(function(a){ if(a.estado==="propuesta"&&sel[a.id]) S.selAsientos[a.id]=true; });
+  var f=S.filtrosAsientos||{}, conFiltro=f.tipo||f.compania||f.numero;
+  if(!lista.length){ el.innerHTML='<div class="sub">'+(conFiltro?'Nada con esos filtros.':'Nada aquí. Los propone Cierre al correr (Hallazgos) o se dictan al Director: «registrá el pago de la CCSS de enero de [compañía] contra el BNCR».')+'</div>'; pintarLote(); return; }
+  // Error 56: los obsoletos no se mezclan con lo demás; van aparte, cada uno con su porqué.
+  var vivos=lista.filter(function(a){ return a.estado!=="obsoleta"; }), viejos=lista.filter(function(a){ return a.estado==="obsoleta"; });
+  el.innerHTML = '<div class="sub" style="margin:0 0 8px">'+n(vivos.length)+' asiento'+(vivos.length===1?'':'s')+(viejos.length&&vivos.length?' y '+n(viejos.length)+' obsoleto'+(viejos.length===1?'':'s')+' aparte':'')+(lista.length>=300?' (se muestran los primeros 300: afine con los filtros)':'')+'</div>'+
+    vivos.map(tarjetaAsiento).join("")+
+    (viejos.length ? (vivos.length?'<details class="sec" style="margin-top:14px"><summary>Obsoletos ('+n(viejos.length)+'): ya no hacen falta</summary>':'')+
+      '<div class="aviso">Un asiento propuesto queda <b>obsoleto</b> cuando deja de hacer falta antes de que alguien lo decida: el pago ya se registró en Odoo, el movimiento del extracto ya está en libros, o una propuesta más reciente lo incluye. No se crean en Odoo ni hay que aprobarlos o rechazarlos; quedan solo como historial.</div>'+
+      viejos.map(tarjetaAsiento).join("")+(vivos.length?'</details>':'') : '');
+  pintarLote();
+}
+// Error 55: la barra para varios a la vez aparece cuando hay asientos por decidir en pantalla.
+function pintarLote(){
+  var b=$("#aLote"); if(!b) return;
+  var porDecidir=(S.asientos||[]).filter(function(a){ return a.estado==="propuesta"; }), marcados=Object.keys(S.selAsientos||{}).length;
+  b.hidden = !porDecidir.length;
+  $("#aCuantos").textContent = marcados ? n(marcados)+" seleccionado"+(marcados===1?"":"s")+" de "+n(porDecidir.length) : "Seleccionar los "+n(porDecidir.length)+" por decidir";
+  var t=$("#aTodos"); t.checked = marcados>0 && marcados===porDecidir.length; t.indeterminate = marcados>0 && marcados<porDecidir.length;
+  [].forEach.call(b.querySelectorAll("[data-lote]"), function(x){ x.disabled=!marcados; });
+}
+function enLote(accion){
+  var ids=Object.keys(S.selAsientos||{}).map(Number), cuerpo={ids:ids, accion:accion};
+  if(!ids.length) return msg("Marque al menos un asiento.",true);
+  if(accion==="fecha"){ cuerpo.fecha=$("#aLoteFecha").value; if(!cuerpo.fecha) return msg("Elija la fecha nueva.",true); }
+  if(accion==="cuenta"){ cuerpo.codigo=$("#aLoteCodigo").value.trim(); if(!cuerpo.codigo) return msg("Escriba el código de la cuenta.",true); }
+  if(accion==="rechazar"){ var mo=prompt("¿Por qué se rechazan estos "+ids.length+" asientos? (queda en la auditoría)", ""); if(mo===null) return; cuerpo.motivo=mo; }
+  if(accion==="aprobar" && !confirm("¿Aprobar los "+ids.length+" asientos marcados? Los que no pasen la validación se quedan por decidir y se le dice por qué.")) return;
+  if(accion==="registrar" && !confirm("Esto CREA en Odoo los asientos marcados"+(S.estado.publicarAsientos?" y los publica":" en borrador")+". ¿Continuar?")) return;
+  msg("Trabajando en "+ids.length+" asientos…");
+  api("/api/asientos/lote", cuerpo).then(function(j){
+    msg(j.mensaje, !j.ok);
+    if(j.mal){ S.selAsientos={}; j.resultados.forEach(function(r){ if(!r.ok) S.selAsientos[r.id]=true; }); } else S.selAsientos={};
+    S.loteFallos={}; j.resultados.forEach(function(r){ if(!r.ok) S.loteFallos[r.id]=r.error; });
+    cargarAsientos(); setTimeout(function(){ Object.keys(S.loteFallos||{}).forEach(function(id){ var c=$("#ed-"+id); if(c) c.innerHTML='<div class="sub" style="color:var(--critico);margin-top:6px">No se pudo: '+esc(S.loteFallos[id])+'</div>'; }); }, 600);
+  }).catch(function(e){ msg(e.message,true); });
 }
 var EST_ITEM = { listo:["listo","ok"], revisar:["revisar","alto"], conflicto:["conflicto","critico"], "otro-significado":["otra cuenta","neutro"], "no-existe":["no existe","neutro"], "ya-existe":["ya existe","neutro"], "sin-cambio":["sin cambio","neutro"], aplicado:["hecho","ok"], fallo:["fallo","critico"], omitido:["omitido","alto"], error:["error","critico"] };
 var EST_CAMBIO = { propuesta:["por decidir","alto"], aprobada:["aprobado","ok"], aplicada:["ejecutado","ok"], parcial:["parcial","alto"], fallo:["fallo","critico"], rechazada:["rechazado","neutro"] };
@@ -1616,7 +1733,7 @@ function pintar(){
   if (S.vista==="director" && !S.directorCargado) cargarDirector(true);
   if (S.vista==="hallazgos") cargarHallazgos();
   if (S.vista==="casos") cargarCasos();
-  if (S.vista==="aprobaciones"){ cargarAsientos(); cargarCambios(); mostrarCamposCambio(); cargarPropuestas(); cargarConsultas(); api("/api/reglas").then(pintarReglas).catch(function(){}); }
+  if (S.vista==="aprobaciones"){ cargarAsientos(); cargarExtractosFaltantes(); cargarCambios(); mostrarCamposCambio(); cargarPropuestas(); cargarConsultas(); api("/api/reglas").then(pintarReglas).catch(function(){}); }
   if (S.vista==="correos") cargarCorreos();
   if (S.vista==="diferidos") cargarDiferidos();
   if (S.vista==="activos") cargarActivos();
@@ -1774,6 +1891,16 @@ $("#main").addEventListener("click", function(ev){
     }).catch(function(e){ ed.innerHTML=''; msg(e.message,true); }); }
   else if (d.guardarAsiento){ var id=d.guardarAsiento; var cs=[].slice.call(document.querySelectorAll("#ed-"+id+" [data-ed-cuenta]")).filter(function(i){ return i.value.trim(); }).map(function(i){ return {indice:Number(i.dataset.edCuenta), codigo:i.value.trim()}; });
     api("/api/asientos/"+id+"/editar",{diarioId:Number($("#edD-"+id).value), fecha:$("#edF-"+id).value, cuentas:cs}).then(function(){ msg("Guardado."); cargarAsientos(); }).catch(function(e){ msg(e.message,true); }); }
+  else if (d.lote){ enLote(d.lote); }
+  else if (t.id==="aNumeroX"){ $("#aNumero").value=""; t.hidden=true; cargarAsientos(); }
+  else if (d.ir && V[d.ir]){ ev.preventDefault(); S.vista=d.ir; pintar(); }
+  else if (d.usarSugerida){ var tj=t.closest(".asiento"), ind=Number(d.indice), cu={indice:ind};
+    if (d.crear){ cu.codigo=tj.querySelector('[data-sug-codigo="'+ind+'"]').value.trim(); cu.nombre=tj.querySelector('[data-sug-nombre="'+ind+'"]').value.trim();
+      if(!cu.codigo||!cu.nombre) return msg("Faltan el número y el nombre de la cuenta.",true);
+      if(!confirm(S.estado.escrituraCuentas?"Esto CREA la cuenta "+cu.codigo+" «"+cu.nombre+"» en el plan de esta compañía en Odoo y la pone en el asiento. ¿Continuar?":"La cuenta "+cu.codigo+" «"+cu.nombre+"» queda aprobada para crearse en esta compañía; no se crea en Odoo todavía. ¿Continuar?")) return; }
+    t.disabled=true; api("/api/asientos/"+d.usarSugerida+"/cuenta-sugerida", cu).then(function(j){ msg(j.mensaje, Boolean(j.pendiente)); cargarAsientos(); if(j.pendiente||j.creada) cargarCambios(); }).catch(function(e){ t.disabled=false; msg(e.message,true); }); }
+  else if (d.registrarAsiento){ if(!confirm("Esto CREA el asiento en Odoo tal como se propone"+(S.estado.publicarAsientos?" y lo publica":" (en borrador)")+". ¿Continuar?")) return; t.disabled=true; msg("Creando en Odoo…");
+    api("/api/asientos/"+d.registrarAsiento+"/registrar",{}).then(function(j){ msg(j.mensaje); cargarAsientos(); }).catch(function(e){ t.disabled=false; msg(e.message,true); cargarAsientos(); }); }
   else if (d.aprobarAsiento){ t.disabled=true; api("/api/asientos/"+d.aprobarAsiento+"/aprobar",{}).then(function(j){ msg(j.mensaje+(j.avisos&&j.avisos.length?" "+j.avisos.join(" "):"")); cargarAsientos(); }).catch(function(e){ t.disabled=false; msg(e.message,true); }); }
   else if (d.rechazarAsiento){ var mo=prompt("¿Por qué se rechaza? (queda en la auditoría; si el pago se registró contra otra cuenta, dígalo)", ""); if(mo===null) return; api("/api/asientos/"+d.rechazarAsiento+"/rechazar",{motivo:mo}).then(function(){ msg("Rechazado."); cargarAsientos(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.aplicarAsiento){ if(!confirm("Esto CREA el asiento en Odoo"+(S.estado.publicarAsientos?" y lo publica":" en borrador")+". ¿Continuar?")) return; t.disabled=true; msg("Creando en Odoo…");
@@ -2018,8 +2145,16 @@ function mejorar(){
 new MutationObserver(function(){ if(!mejorarPendiente){ mejorarPendiente=true; (window.requestAnimationFrame||setTimeout)(mejorar); } }).observe($("#cuerpo"), { childList:true, subtree:true });
 mejorar();
 // Filtro «Receptor» de Casos: Enter filtra y la × aparece en cuanto hay texto (Errores 42 y 43).
-document.addEventListener("input", function(ev){ if(ev.target.id==="fRec"){ var bx=$("#fRecX"); if(bx) bx.hidden=!ev.target.value; } });
-document.addEventListener("keydown", function(ev){ if(ev.key==="Enter" && ev.target.id==="fRec"){ ev.preventDefault(); $("#fIr").click(); } });
+document.addEventListener("input", function(ev){ var pares={fRec:"fRecX", aNumero:"aNumeroX"}, bx=pares[ev.target.id]&&$("#"+pares[ev.target.id]); if(bx) bx.hidden=!ev.target.value; });
+document.addEventListener("keydown", function(ev){ if(ev.key!=="Enter") return; var ir={fRec:"fIr", aNumero:"aIr"}[ev.target.id]; if(ir){ ev.preventDefault(); $("#"+ir).click(); } });
+// Aprobaciones: los filtros de lista aplican al cambiar, y las casillas arman la selección para trabajar varios a la vez (Errores 52 y 55).
+document.addEventListener("change", function(ev){
+  var t=ev.target;
+  if (t.id==="aEstado"||t.id==="aTipo"||t.id==="aCia") cargarAsientos();
+  else if (t.dataset && t.dataset.selAsiento){ S.selAsientos=S.selAsientos||{}; if(t.checked) S.selAsientos[t.dataset.selAsiento]=true; else delete S.selAsientos[t.dataset.selAsiento]; pintarLote(); }
+  else if (t.id==="aTodos"){ S.selAsientos={}; if(t.checked) (S.asientos||[]).forEach(function(a){ if(a.estado==="propuesta") S.selAsientos[a.id]=true; });
+    [].forEach.call(document.querySelectorAll("[data-sel-asiento]"), function(c){ c.checked=Boolean(S.selAsientos[c.dataset.selAsiento]); }); pintarLote(); }
+});
 
 setInterval(function(){ if (S.vista==="tablero" && S.estado && S.estado.enCurso) cargar(); }, 5000);
 })();
