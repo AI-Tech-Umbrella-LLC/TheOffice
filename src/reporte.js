@@ -21,7 +21,7 @@ export const ETIQUETA = {
   sinCatalogo:"Artículos sin catálogo", aConsulta:"Líneas a consulta del contador", sinCriterio:"Sin criterio para objetar", aplicadas:"Correcciones aplicadas",
   receptores:"Receptores distintos", porReclamarAfuera:"Por reclamarle al establecimiento",
   porRevisarAdentro:"Por revisar adentro", correos:"Correos redactados",
-  correosAfuera:"Correos hacia afuera", correosAdentro:"Correos hacia adentro",
+  correosAfuera:"Avisos al cliente", correosAdentro:"Temas internos",
   casosAfuera:"Casos que se reclaman afuera", casosAdentro:"Casos que se revisan adentro",
   enviados:"Correos enviados",
   avisosAfuera:"Avisos a girar afuera", avisosAdentro:"Avisos a girar adentro",

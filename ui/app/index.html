@@ -184,6 +184,9 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
 .bq li.nada{color:var(--tinta3);cursor:default}
 .bqm{display:inline-flex;flex-direction:column;gap:4px;vertical-align:middle}
 .bqm>input{min-height:32px}
+.grupo-cli{border:1px solid var(--borde);border-radius:6px;padding:10px 12px;margin-bottom:10px}
+.grupo-cli .cab{margin-bottom:4px}
+.chip a{color:var(--tinta3);text-decoration:none;font-weight:700;margin-left:4px}
 .asiento{border:1px solid var(--borde);border-radius:6px;padding:10px 12px;margin-bottom:10px}
 .asiento.viejo{background:var(--fondo);border-style:dashed}
 .asiento .sug{margin-top:6px;padding:8px 10px;border:1px dashed var(--borde2);border-radius:6px;background:var(--fondo)}
@@ -848,7 +851,9 @@ function pintarCasos(lista){
     return ['<div><b class="mono">'+esc(c.consecutivo||c.asunto||"—")+'</b><div class="sub">'+esc(c.tipo||"")+(c.fecha_documento?" · "+esc(c.fecha_documento):"")+(c.veces>1?" · llegó "+c.veces+" veces":"")+'</div></div>',
       '<div>'+esc(c.compania||"")+'<div class="sub mono">'+esc(c.receptor)+'</div></div>',
       '<div>'+esc(c.establecimiento||c.cedula_emisor||"—")+(c.identificado_por&&c.identificado_por!=="clave"?'<div class="sub">'+esc(c.identificado_por)+'</div>':"")+'</div>',
-      '<span class="est '+(c.frente==="afuera"?"alto":"critico")+'">'+esc(ESTADOS_BUZON[c.estado_buzon]||c.estado_buzon)+'</span>'+(QUE_PASO[c.estado_buzon]?'<div class="sub">'+esc(QUE_PASO[c.estado_buzon])+'</div>':c.error?'<div class="sub">'+esc(String(c.error).slice(0,120))+'</div>':""),
+      '<span class="est '+(c.frente==="afuera"?"alto":"critico")+'">'+esc(ESTADOS_BUZON[c.estado_buzon]||c.estado_buzon)+'</span>'+(QUE_PASO[c.estado_buzon]?'<div class="sub">'+esc(QUE_PASO[c.estado_buzon])+'</div>'
+        : c.causa&&!c.causa.desconocida?'<div class="sub"'+(c.error?' title="Texto de Odoo: '+esc(String(c.error).slice(0,300))+'"':'')+'><b>'+esc(c.causa.titulo)+'</b>'+(c.causa.detalle?' ('+esc(c.causa.detalle)+')':'')+'</div><div class="sub">Qué hacer: '+esc(c.causa.accion)+'</div>'
+        : c.error?'<div class="sub">'+esc(String(c.error).slice(0,120))+'</div>':""),
       '<div class="sub">'+fecha(c.ultima_vez)+(c.seguimiento!=="abierto"?'<br><span class="est '+(c.seguimiento==="resuelto"?"ok":"neutro")+'">'+c.seguimiento+'</span>'+(c.resuelto_por?' '+esc(c.resuelto_por):""):"")+'</div>',
       c.seguimiento==="abierto" ? '<button class="b gh" data-resolver="'+c.id+'">Resuelto</button>' : '<button class="b gh" data-reabrir="'+c.id+'">Reabrir</button>'];
   }));
@@ -1094,23 +1099,76 @@ function pintarPropuestas(lista){
       p.estado==="propuesta" ? '<button class="b" data-aprobar="'+p.id+'"'+(esFiscal(p)?' data-fiscal="1" title="Afecta deducibilidad: confirmar con el contador"':"")+'>Aprobar'+(esFiscal(p)?' ⚑':"")+'</button> <button class="b rj" data-rechazar="'+p.id+'">Rechazar</button>' : ""];
   }));
 }
+// Correos (log del 27-dic): dos apartados — avisos al cliente y temas internos (Error 60) —, agrupados por cliente con
+// filtros por cliente y proveedor (Error 50), y el mismo buzón en dos dominios tratado como una sola cuenta (Error 58).
 V.correos = function(){
+  var fc=S.filtrosCorreos||(S.filtrosCorreos={estado:"borrador",apartado:"cliente",cliente:"",proveedor:""});
   return '<section><h2>Correos de Victor</h2>'+
     '<div class="aviso">Victor redacta; nadie manda nada hasta que se apruebe. «Enviar aprobados (prueba)» los manda todos a su propio correo con el asunto marcado. «Enviar de verdad» los manda a cada receptor.'+(S.estado.correoEnsayo?' <b>Modo ensayo activo:</b> aunque pulse «Enviar de verdad», todo va a <span class="mono">'+esc(S.estado.correoEnsayo)+'</span> con el destinatario original en el asunto (CORREO_PRUEBA).':'')+'</div>'+
-    '<div class="fila"><select id="cEstado"><option value="borrador">borradores</option><option value="aprobado">aprobados</option><option value="enviado">enviados</option><option value="rechazado">rechazados</option><option value="fallo">con fallo</option><option value="todos">todos</option></select>'+
+    '<div id="corrDominios"></div>'+
+    '<div class="fila" role="tablist" aria-label="Apartado"><div class="tema">'+[["cliente","Avisos al cliente"],["interno","Temas internos"]].map(function(o){ return '<button type="button" role="tab" data-apartado="'+o[0]+'" aria-pressed="'+(fc.apartado===o[0]?"true":"false")+'">'+o[1]+' <span id="cN-'+o[0]+'"></span></button>'; }).join("")+'</div>'+
+      '<span class="sub" id="cQueEs"></span></div>'+
+    '<div class="fila"><select id="cEstado" aria-label="Estado">'+[["borrador","borradores"],["aprobado","aprobados"],["enviado","enviados"],["rechazado","rechazados"],["fallo","con fallo"],["todos","todos"]].map(function(o){ return '<option value="'+o[0]+'"'+(fc.estado===o[0]?" selected":"")+'>'+o[1]+'</option>'; }).join("")+'</select>'+
+    '<select id="cCia" aria-label="Cliente"><option value="">todos los clientes</option></select>'+
+    '<span class="bq" style="min-width:200px"><input class="f" id="cProv" placeholder="proveedor" aria-label="Proveedor: cualquier parte del nombre" value="'+esc(fc.proveedor||"")+'"><button type="button" class="x" id="cProvX" aria-label="Limpiar el proveedor" title="Limpiar"'+(fc.proveedor?'':' hidden')+'>×</button></span>'+
     '<button class="b gh" id="cIr">Ver</button><span style="flex:1"></span>'+
     '<button class="b gh" id="cPrueba">Enviar aprobados (prueba)</button><button class="b" id="cReal">Enviar de verdad</button></div>'+
     '<div id="corrTabla">Cargando…</div><div id="corrPrev"></div></section>';
 };
+function esCorreoInterno(c){ return /^interno:/.test(c.frente) || c.frente==="adentro"; }
+function estadoCorreo(c){ return '<span class="est '+({borrador:"neutro",aprobado:"ok",enviado:"ok",rechazado:"critico",fallo:"critico",obsoleto:"neutro"}[c.estado]||"neutro")+'">'+esc(c.estado)+'</span>'+(c.enviado_a?'<div class="sub">→ '+esc(c.enviado_a)+'</div>':"")+(c.error?'<div class="sub">'+esc(c.error)+'</div>':""); }
 function pintarCorreos(lista){
-  var el=$("#corrTabla"); if(!el) return;
-  if(!lista.length){ el.innerHTML='<div class="sub">Nada en este estado. Corra «Comunicación» en Inicio.</div>'; return; }
-  el.innerHTML = '<div class="cuenta"><b>'+n(lista.length)+'</b> '+(lista.length===1?"correo":"correos")+' en esta lista</div>'+tabla(["Para","Asunto",{t:"Casos",n:1},"Estado",""], lista.map(function(c){
-    return ['<div><span class="mono">'+esc(c.para)+'</span><div class="sub">'+(c.frente==="afuera"?"al establecimiento":/^cobro:/.test(c.frente)?"recordatorio de cobro":"revisión interna")+' · '+esc((c.companias||[]).join(", "))+'</div></div>',
-      '<a href="#" data-ver-correo="'+c.id+'">'+esc(c.asunto)+'</a>', n(c.casos),
-      '<span class="est '+({borrador:"neutro",aprobado:"ok",enviado:"ok",rechazado:"critico",fallo:"critico",obsoleto:"neutro"}[c.estado]||"neutro")+'">'+esc(c.estado)+'</span>'+(c.enviado_a?'<div class="sub">→ '+esc(c.enviado_a)+'</div>':"")+(c.error?'<div class="sub">'+esc(c.error)+'</div>':""),
-      c.estado==="borrador" ? '<button class="b" data-aprobar-correo="'+c.id+'">Aprobar</button> <button class="b rj" data-rechazar-correo="'+c.id+'">Rechazar</button>' : ""];
-  }));
+  var el=$("#corrTabla"); if(!el) return; if(lista) S.correos=lista; lista=S.correos||[];
+  var fc=S.filtrosCorreos, internos=lista.filter(esCorreoInterno), clientes=lista.filter(function(c){ return !esCorreoInterno(c); });
+  $("#cN-cliente").textContent=clientes.length?"("+n(clientes.length)+")":""; $("#cN-interno").textContent=internos.length?"("+n(internos.length)+")":"";
+  $("#cQueEs").textContent = fc.apartado==="interno" ? "Lo que se arregla en la oficina o en Odoo: impuestos que no existen, periodos fiscales, proveedores duplicados, cuentas obsoletas, unidades de medida, errores del programa. No va al cliente."
+    : "Lo que el cliente resuelve con su proveedor: tiquetes, rechazados, facturas a nombre de otra cédula.";
+  var base = fc.apartado==="interno" ? internos : clientes;
+  // el filtro de cliente se arma con los clientes que hay en la lista
+  var nombres={}; base.forEach(function(c){ (c.companias||[]).forEach(function(x){ nombres[x]=1; }); });
+  var sel=$("#cCia"), opciones=Object.keys(nombres).sort(function(a,b){ return a.localeCompare(b,"es"); });
+  if (fc.cliente && opciones.indexOf(fc.cliente)<0) fc.cliente="";
+  sel.innerHTML='<option value="">todos los clientes</option>'+opciones.map(function(x){ return '<option value="'+esc(x)+'"'+(x===fc.cliente?" selected":"")+'>'+esc(x)+'</option>'; }).join("");
+  if (sel._sincronizar) sel._sincronizar();
+  var ver = base.filter(function(c){ return (!fc.cliente || (c.companias||[]).indexOf(fc.cliente)>=0) && (!fc.proveedor || (c.proveedores||[]).some(function(pv){ return coincide(pv, fc.proveedor); })); });
+  if(!ver.length){ el.innerHTML='<div class="sub">'+(base.length?'Nada con esos filtros.':fc.apartado==="interno"?'No hay temas internos en este estado.':'Nada en este estado. Corra «Comunicación» en Inicio.')+'</div>'; return; }
+  var cuenta='<div class="cuenta"><b>'+n(ver.length)+'</b> '+(ver.length===1?"correo":"correos")+(ver.length<base.length?' de '+n(base.length):'')+' en esta lista</div>';
+  if (fc.apartado==="interno") {
+    var sinBuzon=function(c){ return String(c.para).indexOf("@")<0; };
+    el.innerHTML = cuenta+tabla(["Tema",{t:"Compañías",n:1},{t:"Documentos",n:1},"Estado",""], ver.map(function(c){
+      var viejo=c.frente==="adentro";
+      return ['<a href="#" data-ver-correo="'+c.id+'">'+esc(viejo?c.asunto:c.asunto.replace(/^Tema interno — /,""))+'</a><div class="sub">'+(viejo?'formato anterior: estaba dirigido al buzón del cliente ('+esc(c.para)+'). No lo envíe; la próxima corrida de Comunicación lo reemplaza.':sinBuzon(c)?'para leer aquí':'→ '+esc(c.para))+'</div>',
+        n((c.companias||[]).length)+'<div class="sub" style="max-width:260px;margin-left:auto">'+esc((c.companias||[]).slice(0,3).join(", "))+((c.companias||[]).length>3?" …":"")+'</div>', n(c.casos), estadoCorreo(c),
+        c.estado==="borrador" ? (viejo||sinBuzon(c) ? '<button class="b gh" data-rechazar-correo="'+c.id+'" title="Lo saca de los borradores">'+(viejo?"Descartar":"Visto")+'</button>' : '<button class="b" data-aprobar-correo="'+c.id+'">Aprobar</button> <button class="b rj" data-rechazar-correo="'+c.id+'">Rechazar</button>') : ""];
+    }));
+    return;
+  }
+  // Error 50: agrupados por cliente (las compañías del buzón); dentro, un renglón por correo
+  var grupos={}; ver.forEach(function(c){ var k=(c.companias||[]).slice().sort().join(" · ")||"(sin compañía)"; (grupos[k]=grupos[k]||[]).push(c); });
+  el.innerHTML = cuenta+Object.keys(grupos).sort(function(a,b){ return a.localeCompare(b,"es"); }).map(function(k){
+    var g=grupos[k], casos=g.reduce(function(t,c){ return t+(c.casos||0); },0);
+    return '<div class="grupo-cli"><div class="cab"><h3 style="margin:0;font-size:14px">'+esc(k)+'</h3><span class="sub">'+n(g.length)+' correo'+(g.length===1?'':'s')+' · '+n(casos)+' caso'+(casos===1?'':'s')+'</span></div>'+
+      tabla(["Para","Asunto","Proveedores",{t:"Casos",n:1},"Estado",""], g.map(function(c){
+        var pv=c.proveedores||[];
+        return ['<span class="mono">'+esc(c.para)+'</span><div class="sub">'+(/^cobro:/.test(c.frente)?"recordatorio de cobro":"aviso al cliente")+'</div>',
+          '<a href="#" data-ver-correo="'+c.id+'">'+esc(c.asunto)+'</a>', '<span class="sub">'+(pv.length?esc(pv.slice(0,4).join(", "))+(pv.length>4?" y "+(pv.length-4)+" más":""):"—")+'</span>', n(c.casos), estadoCorreo(c),
+          c.estado==="borrador" ? '<button class="b" data-aprobar-correo="'+c.id+'">Aprobar</button> <button class="b rj" data-rechazar-correo="'+c.id+'">Rechazar</button>' : ""];
+      }))+'</div>';
+  }).join("");
+}
+// Error 58: el mismo buzón en dos dominios (cambio de dominio del cliente) es una sola cuenta.
+function cargarDominios(){
+  var el=$("#corrDominios"); if(!el) return;
+  api("/api/correos/dominios").then(function(j){
+    var h="";
+    (j.sospechosos||[]).forEach(function(x){
+      h+='<div class="al alto" role="note"><div class="t">El mismo buzón aparece en dos dominios: @'+esc(x.dominios[0])+' y @'+esc(x.dominios[1])+'</div>'+
+        '<div class="d">'+n(x.buzones)+' buzón'+(x.buzones===1?'':'es')+' con el mismo nombre en los dos (p. ej. '+esc(x.ejemplos.join(", "))+') y las mismas compañías: parece un cambio de dominio, y hoy se les escribe dos veces. Sin enviar: '+n(x.pendientes[0])+' a @'+esc(x.dominios[0])+' y '+n(x.pendientes[1])+' a @'+esc(x.dominios[1])+'. ¿Cuál es el dominio vigente? Al otro no se le vuelve a escribir y sus casos se unen.</div>'+
+        '<div class="fila" style="margin:8px 0 0"><button class="b gh" data-dominio-vigente="'+esc(x.dominios[0])+'" data-dominio-viejo="'+esc(x.dominios[1])+'">El vigente es @'+esc(x.dominios[0])+'</button><button class="b gh" data-dominio-vigente="'+esc(x.dominios[1])+'" data-dominio-viejo="'+esc(x.dominios[0])+'">El vigente es @'+esc(x.dominios[1])+'</button></div></div>';
+    });
+    if ((j.equivalencias||[]).length) h+='<div class="sub" style="margin:0 0 10px">Tratados como una sola cuenta: '+j.equivalencias.map(function(e){ return '<span class="chip">@'+esc(e.viejo)+' → <b>@'+esc(e.vigente)+'</b>'+(e.deVariable?'':' <a href="#" data-dominio-quitar="'+esc(e.viejo)+'" title="Dejar de tratarlos como el mismo buzón" aria-label="Quitar la equivalencia de @'+esc(e.viejo)+'">×</a>')+'</span>'; }).join(" ")+'</div>';
+    el.innerHTML=h;
+  }).catch(function(){ el.innerHTML=""; });
 }
 /* ---------- Diferidos (ítem 15): registro en la app, cuotas a la cola de asientos ---------- */
 var EST_DIF = { "cuota-del-mes":["cuota del mes","ok"], atrasado:["atrasado","alto"], terminado:["terminado","neutro"], "por-empezar":["por empezar","neutro"], "al-dia":["al día","ok"], "cuenta-invalida":["cuenta inválida","critico"] };
@@ -1734,7 +1792,7 @@ function pintar(){
   if (S.vista==="hallazgos") cargarHallazgos();
   if (S.vista==="casos") cargarCasos();
   if (S.vista==="aprobaciones"){ cargarAsientos(); cargarExtractosFaltantes(); cargarCambios(); mostrarCamposCambio(); cargarPropuestas(); cargarConsultas(); api("/api/reglas").then(pintarReglas).catch(function(){}); }
-  if (S.vista==="correos") cargarCorreos();
+  if (S.vista==="correos"){ cargarCorreos(); cargarDominios(); }
   if (S.vista==="diferidos") cargarDiferidos();
   if (S.vista==="activos") cargarActivos();
   if (S.vista==="extractos") cargarExtractos();
@@ -1751,7 +1809,9 @@ function cargarCasos(){
   api("/api/casos?"+q.join("&")).then(pintarCasos);
 }
 function cargarPropuestas(){ var e=$("#pEstado"), c=$("#pCia"); api("/api/propuestas?estado="+(e?e.value:"propuesta")+(c&&c.value?"&compania="+c.value:"")).then(pintarPropuestas); }
-function cargarCorreos(){ var e=$("#cEstado"); api("/api/correos?estado="+(e?e.value:"borrador")).then(pintarCorreos); }
+function cargarCorreos(){ var f=S.filtrosCorreos||(S.filtrosCorreos={estado:"borrador",apartado:"cliente",cliente:"",proveedor:""});
+  if($("#cEstado")){ f.estado=$("#cEstado").value; f.proveedor=$("#cProv").value.trim(); }
+  api("/api/correos?estado="+encodeURIComponent(f.estado||"borrador")).then(pintarCorreos).catch(function(e){ msg(e.message,true); }); }
 
 function recordarChat(){ var ch=$("#chat"); if(S.vista==="director" && ch){ S.chatPos=ch.scrollTop; S.chatAlFinal = ch.scrollHeight - ch.scrollTop - ch.clientHeight < 40; } }
 $("#nav").addEventListener("click", function(ev){ var b=ev.target.closest("button"); if(!b || !S.estado) return; recordarChat(); S.vista=b.dataset.v;
@@ -1964,6 +2024,13 @@ $("#main").addEventListener("click", function(ev){
   else if (d.desactivar){ var cuenta=d.adminCuenta==="1"; if(!confirm(cuenta?"¿Desactivar la cuenta de esta persona en TODOS los ambientes? Sus sesiones se cierran.":"¿Quitarle a esta persona el acceso a este ambiente? Su cuenta sigue en los demás.")) return; api("/api/usuarios/"+d.desactivar+"/desactivar",{cuenta:cuenta}).then(function(j){ msg(j.cuenta?"Cuenta desactivada.":"Acceso quitado."); cargarUsuarios(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.admin){ var hacer=d.valor==="1"; if(!confirm(hacer?"¿Hacer administrador a esta persona? Entrará a todos los ambientes y podrá dar y quitar accesos.":"¿Quitarle el rol de administrador? Quedará solo con los ambientes que se le marquen.")) return; api("/api/usuarios/"+d.admin+"/administrador",{administrador:hacer}).then(function(){ msg(hacer?"Ahora es administrador.":"Ya no es administrador."); cargarUsuarios(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.verCorreo){ ev.preventDefault(); api("/api/correos/"+d.verCorreo).then(function(c){ var f=document.createElement("iframe"); f.className="prev"; f.setAttribute("sandbox",""); f.srcdoc=c.html; var p=$("#corrPrev"); p.innerHTML='<h2 style="margin-top:14px">Vista previa — '+esc(c.para)+'</h2>'; p.appendChild(f); f.scrollIntoView({behavior:"smooth"}); }); }
+  else if (d.apartado){ S.filtrosCorreos.apartado=d.apartado; S.filtrosCorreos.cliente=""; [].forEach.call(document.querySelectorAll("[data-apartado]"), function(b){ b.setAttribute("aria-pressed", b.dataset.apartado===d.apartado?"true":"false"); }); $("#corrPrev").innerHTML=""; pintarCorreos(); }
+  else if (t.id==="cProvX"){ $("#cProv").value=""; t.hidden=true; S.filtrosCorreos.proveedor=""; pintarCorreos(); }
+  else if (d.dominioVigente){ if(!confirm("@"+d.dominioViejo+" y @"+d.dominioVigente+" se tratan como el mismo buzón: se escribe solo a @"+d.dominioVigente+" y los correos sin enviar a @"+d.dominioViejo+" quedan obsoletos. Después se vuelven a correr Recepción y Comunicación para unir los casos. ¿Continuar?")) return;
+    t.disabled=true; api("/api/correos/dominios",{viejo:d.dominioViejo, vigente:d.dominioVigente}).then(function(j){ msg(j.mensaje); cargarDominios(); cargarCorreos(); msg("Uniendo los casos: corriendo Recepción…");
+      return api("/api/corridas/recepcion",{}).then(function(){ msg("Corriendo Comunicación…"); return api("/api/corridas/comunicacion",{}); }).then(function(){ msg("Listo: un solo aviso por buzón, al dominio vigente."); cargarDominios(); cargarCorreos(); cargar(); });
+    }).catch(function(e){ t.disabled=false; msg(e.message,true); cargarDominios(); cargarCorreos(); }); }
+  else if (d.dominioQuitar){ ev.preventDefault(); if(!confirm("¿Dejar de tratar @"+d.dominioQuitar+" como el mismo buzón? Volverá a recibir su propio aviso en la próxima corrida.")) return; api("/api/correos/dominios",{quitar:d.dominioQuitar}).then(function(){ msg("Quitado."); cargarDominios(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.aprobarCorreo){ api("/api/correos/"+d.aprobarCorreo+"/aprobar",{}).then(function(){ msg("Aprobado."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.rechazarCorreo){ api("/api/correos/"+d.rechazarCorreo+"/rechazar",{}).then(function(){ msg("Rechazado."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
   else if (t.id==="cPrueba"){ msg("Enviando a su correo…"); api("/api/correos/enviar",{real:false}).then(function(j){ msg(j.enviados.length+" enviados en modo prueba"+(j.fallos.length?", "+j.fallos.length+" fallos":"")+"."); cargarCorreos(); }).catch(function(e){ msg(e.message,true); }); }
@@ -2145,12 +2212,14 @@ function mejorar(){
 new MutationObserver(function(){ if(!mejorarPendiente){ mejorarPendiente=true; (window.requestAnimationFrame||setTimeout)(mejorar); } }).observe($("#cuerpo"), { childList:true, subtree:true });
 mejorar();
 // Filtro «Receptor» de Casos: Enter filtra y la × aparece en cuanto hay texto (Errores 42 y 43).
-document.addEventListener("input", function(ev){ var pares={fRec:"fRecX", aNumero:"aNumeroX"}, bx=pares[ev.target.id]&&$("#"+pares[ev.target.id]); if(bx) bx.hidden=!ev.target.value; });
-document.addEventListener("keydown", function(ev){ if(ev.key!=="Enter") return; var ir={fRec:"fIr", aNumero:"aIr"}[ev.target.id]; if(ir){ ev.preventDefault(); $("#"+ir).click(); } });
+document.addEventListener("input", function(ev){ var pares={fRec:"fRecX", aNumero:"aNumeroX", cProv:"cProvX"}, bx=pares[ev.target.id]&&$("#"+pares[ev.target.id]); if(bx) bx.hidden=!ev.target.value; });
+document.addEventListener("keydown", function(ev){ if(ev.key!=="Enter") return; var ir={fRec:"fIr", aNumero:"aIr", cProv:"cIr"}[ev.target.id]; if(ir){ ev.preventDefault(); $("#"+ir).click(); } });
 // Aprobaciones: los filtros de lista aplican al cambiar, y las casillas arman la selección para trabajar varios a la vez (Errores 52 y 55).
 document.addEventListener("change", function(ev){
   var t=ev.target;
   if (t.id==="aEstado"||t.id==="aTipo"||t.id==="aCia") cargarAsientos();
+  else if (t.id==="cEstado") cargarCorreos();
+  else if (t.id==="cCia"){ S.filtrosCorreos.cliente=t.value; pintarCorreos(); }
   else if (t.dataset && t.dataset.selAsiento){ S.selAsientos=S.selAsientos||{}; if(t.checked) S.selAsientos[t.dataset.selAsiento]=true; else delete S.selAsientos[t.dataset.selAsiento]; pintarLote(); }
   else if (t.id==="aTodos"){ S.selAsientos={}; if(t.checked) (S.asientos||[]).forEach(function(a){ if(a.estado==="propuesta") S.selAsientos[a.id]=true; });
     [].forEach.call(document.querySelectorAll("[data-sel-asiento]"), function(c){ c.checked=Boolean(S.selAsientos[c.dataset.selAsiento]); }); pintarLote(); }

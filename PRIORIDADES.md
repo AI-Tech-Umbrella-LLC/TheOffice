@@ -29,6 +29,18 @@ Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este or
   para transferencias propias, intereses y cargos (pide `PERMITIR_ESCRITURA_ASIENTOS`) (54). Aprobar, rechazar, cambiar
   fecha o cuenta de varios a la vez (55). Los obsoletos dicen por qué y van aparte (56). 182 pruebas.
 
+- **Correos** (`fix/log-27dic-correos`; Errores 50 y 58–60): Comunicación redacta dos clases de piezas: **avisos al
+  cliente** (uno por buzón, solo lo que el cliente resuelve con su proveedor: tiquetes, rechazados, facturas a nombre de
+  otra cédula, XML dañado), con «qué pasó» y «qué hacer» en llano en vez del texto técnico de Odoo (59), y **temas
+  internos** (uno por causa, para la oficina: periodos fiscales, impuestos que no existen, proveedores duplicados, cuentas
+  obsoletas, unidades de medida, errores del programa), que ya no van al buzón del cliente (60). La pestaña tiene esos dos
+  apartados, agrupa por cliente y filtra por cliente y proveedor (50). El mismo buzón en dos dominios: Recepción lo
+  detecta, en Correos se confirma cuál es el vigente (queda en `data/dominios.json` del ambiente, además de
+  `RECEPTORES_DOMINIOS`), lo no enviado al dominio viejo queda obsoleto y la corrida siguiente une los casos; un borrador
+  que la corrida ya no redacta deja de estar pendiente (58). Casos muestra la causa y qué hacer (59). 183 pruebas.
+  Opcional: `COMUNICACION_INTERNO_A` (buzón de la oficina para los temas internos; si falta, usa `REPORTE_PARA` o se leen
+  en la Oficina).
+
 ## Estado (22-dic-2026)
 
 - Repo en `AI-Tech-Umbrella-LLC/TheOffice` (transferido el 21-dic; `memogrg/TheOffice` redirige). `main` protegido: PR + check

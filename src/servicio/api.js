@@ -36,6 +36,8 @@ import * as cierreMes from "./cierreMes.js";
 import { avance, calendario } from "../lib/diferidos.js";
 import { canonizarCorreo, dominiosEquivalentes } from "../lib/correo.js";
 import { extractosFaltantes } from "../lib/pagos-extracto.js";
+import { diagnosticar } from "../agents/diagnostico.js";
+import { equivalenciasDe, dominiosDeclarados, declararDominio, quitarDominio, parejasDeDominios } from "../lib/dominios.js";
 
 // Un contexto por inquilino: { inquilino, db, corridas, programador, director, cfg, raiz }.
 // Por compatibilidad también se acepta un solo contexto suelto (un inquilino "iasima").
@@ -54,7 +56,7 @@ export function crearApi(opciones) {
   const esReceptor = ctx => ctx.usuario?.rol === "receptor";
   // El buzón del receptor, con el dominio canónico si hubo cambio de dominio (RECEPTORES_DOMINIOS):
   // quien entra con su correo nuevo ve también lo que llegó a la dirección vieja, y al revés.
-  const buzon = ctx => canonizarCorreo(ctx.usuario?.correo, dominiosEquivalentes(ctx.cfg.RECEPTORES_DOMINIOS));
+  const buzon = ctx => canonizarCorreo(ctx.usuario?.correo, equivalenciasDe(ctx.cfg, ctx.raiz));
 
   // --- estado general
   ruta("GET", "/api/estado", (q, p, c, quien, ctx) => esReceptor(ctx) ? estadoReceptor(ctx) : ({
@@ -123,14 +125,20 @@ export function crearApi(opciones) {
   // --- casos (lo que Recepción encontró, por receptor y compañía)
   // Un receptor ve solo su buzón (exacto). El filtro «Receptor» de un contable busca por aproximación: cualquier parte
   // del correo, del nombre de la compañía o del nombre de la persona dueña de ese correo (Error 42, log del 24-dic).
+  // Error 59: cada caso sale con su causa en llano (qué pasó, qué hacer y a quién le toca), no solo con el texto técnico de Odoo.
+  const conCausa = lista => lista.map(c => {
+    if (c.estado_buzon === "isticket") return c;
+    const { causa, detalle } = diagnosticar({ state: c.estado_buzon, error: c.error });
+    return { ...c, causa: { id: causa.id, titulo: causa.titulo, detalle: detalle || null, accion: causa.accion, responsable: causa.responsable, desconocida: Boolean(causa.desconocida) } };
+  });
   ruta("GET", "/api/casos", (q, p, c, quien, ctx) => {
     const base = { companiaId: q.compania ? Number(q.compania) : null, frente: q.frente || null, seguimiento: q.seguimiento || "abierto", limite: Number(q.limite || 500) };
-    if (esReceptor(ctx)) return ctx.db.casos({ ...base, receptor: buzon(ctx) });
+    if (esReceptor(ctx)) return conCausa(ctx.db.casos({ ...base, receptor: buzon(ctx) }));
     const texto = String(q.receptor || "").trim();
-    if (!texto) return ctx.db.casos(base);
-    const eq = dominiosEquivalentes(ctx.cfg.RECEPTORES_DOMINIOS);
+    if (!texto) return conCausa(ctx.db.casos(base));
+    const eq = equivalenciasDe(ctx.cfg, ctx.raiz);
     const receptoresExtra = directorio.correosPorNombre(texto).map(x => canonizarCorreo(x, eq));
-    return ctx.db.casos({ ...base, buscar: texto, receptoresExtra });
+    return conCausa(ctx.db.casos({ ...base, buscar: texto, receptoresExtra }));
   }, AMBOS);
   const casoPropio = (ctx, id) => !esReceptor(ctx) || ctx.db.casos({ receptor: buzon(ctx), seguimiento: "todos", limite: 10000 }).some(c => c.id === id);
   ruta("POST", "/api/casos/:id/resolver", (q, p, cuerpo, quien, ctx) => casoPropio(ctx, Number(p.id)) ? ({ ok: ctx.db.resolverCaso(Number(p.id), quien, cuerpo.nota || null) }) : error(403, "Ese caso no es suyo."), AMBOS);
@@ -468,6 +476,23 @@ export function crearApi(opciones) {
   ruta("GET", "/api/correos", (q, p, c, quien, ctx) => esReceptor(ctx)
     ? ctx.db.correos({ estado: "todos" }).filter(x => x.para === buzon(ctx) && ["aprobado", "enviado"].includes(x.estado))
     : ctx.db.correos({ estado: q.estado || "borrador" }), AMBOS);
+  // Error 58: el mismo buzón en dos dominios. Lo que Recepción detectó y lo que ya se confirmó; confirmar deja de
+  // escribirle al dominio viejo (lo no enviado a esas direcciones queda obsoleto) y une sus casos al vigente.
+  ruta("GET", "/api/correos/dominios", (q, p, c, quien, ctx) => {
+    const eq = equivalenciasDe(ctx.cfg, ctx.raiz), declarados = dominiosDeclarados(ctx.raiz);
+    const sospechosos = parejasDeDominios(ctx.db.ultimaCorrida("recepcion")?.resultado?.dominiosSospechosos || []).filter(x => !eq.has(x.dominios[0]) && !eq.has(x.dominios[1]));
+    const pendientes = ctx.db.correos({ estado: "borrador" }).concat(ctx.db.correos({ estado: "aprobado" }));
+    return { equivalencias: [...eq].map(([viejo, vigente]) => ({ viejo, vigente, quien: declarados[viejo]?.quien || null, fecha: declarados[viejo]?.fecha || null, deVariable: !declarados[viejo] })),
+      sospechosos: sospechosos.map(x => ({ ...x, pendientes: x.dominios.map(d => pendientes.filter(k => String(k.para).toLowerCase().endsWith("@" + d)).length) })) };
+  });
+  ruta("POST", "/api/correos/dominios", (q, p, cuerpo, quien, ctx) => {
+    if (cuerpo.quitar) return { ok: quitarDominio(ctx.raiz, cuerpo.quitar) };
+    const r = declararDominio(ctx.raiz, { viejo: cuerpo.viejo, vigente: cuerpo.vigente, quien });
+    if (r.error) return error(400, r.error);
+    const obsoletos = ctx.db.obsoletarCorreosDeDominio(r.viejo);
+    ctx.db.auditar(quien, "declarar-dominio", "correos", null, { viejo: r.viejo, vigente: r.vigente, obsoletos });
+    return { ...r, obsoletos, mensaje: `Listo: @${r.viejo} y @${r.vigente} son el mismo buzón y se escribe solo a @${r.vigente}. ${obsoletos} correo${obsoletos === 1 ? "" : "s"} sin enviar a @${r.viejo} quedaron obsoletos. Corra Recepción y Comunicación para unir sus casos en un solo aviso.` };
+  });
   ruta("GET", "/api/correos/:id", (q, p, c, quien, ctx) => {
     const x = ctx.db.correo(Number(p.id));
     if (!x) return error(404, "No existe ese correo.");

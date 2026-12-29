@@ -287,6 +287,7 @@ export class BaseDeDatos {
     this.#tablaAutonomia();
     this.#tablaDeclaraciones();
     if (!columnas("correos").has("responder_a")) this.db.exec("ALTER TABLE correos ADD COLUMN responder_a TEXT");
+    if (!columnas("correos").has("proveedores")) this.db.exec("ALTER TABLE correos ADD COLUMN proveedores TEXT");   // JSON: establecimientos del correo, para filtrarlo (Error 50)
     // Cambios masivos al plan de cuentas (objetivo 5): una instrucción, N compañías.
     this.db.exec(`CREATE TABLE IF NOT EXISTS cambios (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1370,20 +1371,34 @@ export class BaseDeDatos {
     this.transaccion(() => {
       // Un borrador nuevo para el mismo receptor y frente deja obsoleto al anterior no enviado.
       const obs = this.db.prepare("UPDATE correos SET estado='obsoleto' WHERE para=? AND frente=? AND estado IN ('borrador','aprobado')");
-      const ins = this.db.prepare("INSERT INTO correos (corrida_id, frente, para, asunto, html, casos, companias, creado_en, responder_a) VALUES (?,?,?,?,?,?,?,?,?)");
+      const ins = this.db.prepare("INSERT INTO correos (corrida_id, frente, para, asunto, html, casos, companias, creado_en, responder_a, proveedores) VALUES (?,?,?,?,?,?,?,?,?,?)");
       for (const p of piezas) {
         obs.run(p.para, p.frente);
-        const r = ins.run(corridaId, p.frente, p.para, p.asunto, p.html, p.casos ?? null, JSON.stringify(p.companias || []), ahora, p.responderA ?? null);
+        const r = ins.run(corridaId, p.frente, p.para, p.asunto, p.html, p.casos ?? null, JSON.stringify(p.companias || []), ahora, p.responderA ?? null, JSON.stringify(p.proveedores || []));
         ids.push(Number(r.lastInsertRowid));
       }
     });
     return ids;
   }
-  correos({ estado = "borrador", limite = 200 } = {}) {
+  correos({ estado = "borrador", limite = 1000 } = {}) {
+    const campos = "id, corrida_id, frente, para, asunto, casos, companias, proveedores, estado, decidio, decidido_en, enviado_a, enviado_en, error, creado_en";
     const filas = estado && estado !== "todos"
-      ? this.todos("SELECT id, corrida_id, frente, para, asunto, casos, companias, estado, decidio, decidido_en, enviado_a, enviado_en, error, creado_en FROM correos WHERE estado=? ORDER BY id DESC LIMIT ?", estado, limite)
-      : this.todos("SELECT id, corrida_id, frente, para, asunto, casos, companias, estado, decidio, decidido_en, enviado_a, enviado_en, error, creado_en FROM correos ORDER BY id DESC LIMIT ?", limite);
-    return filas.map(desempacar);
+      ? this.todos(`SELECT ${campos} FROM correos WHERE estado=? ORDER BY id DESC LIMIT ?`, estado, limite)
+      : this.todos(`SELECT ${campos} FROM correos ORDER BY id DESC LIMIT ?`, limite);
+    return filas.map(desempacar).map(c => ({ ...c, proveedores: c.proveedores ? (typeof c.proveedores === "string" ? JSON.parse(c.proveedores) : c.proveedores) : [] }));
+  }
+  // Tras una corrida de Comunicación: los borradores de corridas anteriores que esta ya no redactó (el receptor ya no
+  // tiene casos, o ahora se le escribe a su dominio vigente) quedan obsoletos. Lo aprobado por una persona no se toca,
+  // salvo las cartas «adentro» del formato viejo, que iban al buzón del cliente con temas internos (Error 60).
+  obsoletarCorreosAnteriores(corridaId) {
+    const r = this.correr(`UPDATE correos SET estado='obsoleto' WHERE (corrida_id IS NULL OR corrida_id != ?) AND
+      ((estado='borrador' AND (frente IN ('afuera','adentro') OR frente LIKE 'interno:%')) OR (estado='aprobado' AND frente='adentro'))`, corridaId);
+    return r.changes;
+  }
+  // Error 58: al declarar que un dominio viejo es el mismo buzón que otro, lo no enviado al viejo deja de estar pendiente.
+  obsoletarCorreosDeDominio(dominio) {
+    const r = this.correr("UPDATE correos SET estado='obsoleto' WHERE estado IN ('borrador','aprobado') AND lower(para) LIKE ?", `%@${String(dominio).toLowerCase()}`);
+    return r.changes;
   }
   correo(id) { return desempacar(this.uno("SELECT * FROM correos WHERE id=?", id)); }
   decidirCorreo(id, decision, quien) {

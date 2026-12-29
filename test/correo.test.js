@@ -77,3 +77,39 @@ test("cambio de dominio de los receptores (error 5 del log): un solo receptor, y
   assert.equal(sosp.length, 1, "misma casilla y mismas compañías; 'facturas@' de compañías distintas no cuenta");
   assert.deepEqual(sosp[0].companias, ["RV"]);
 });
+
+test("Error 58 (log del 27-dic): dos dominios confirmados como el mismo buzón — se escribe solo al vigente y lo no enviado al viejo queda obsoleto", async () => {
+  const { mkdtempSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const { join } = await import("node:path");
+  const { equivalenciasDe, declararDominio, quitarDominio, parejasDeDominios } = await import("../src/lib/dominios.js");
+  const { BaseDeDatos } = await import("../src/servicio/db.js");
+  const raiz = mkdtempSync(join(tmpdir(), "dominios-"));
+  assert.equal(equivalenciasDe({}, raiz).size, 0);
+  assert.match(declararDominio(raiz, { viejo: "no es un dominio", vigente: "nuevo.com" }).error, /Dominio inválido/);
+  assert.match(declararDominio(raiz, { viejo: "nuevo.com", vigente: "@Nuevo.com" }).error, /el mismo/);
+  assert.deepEqual(declararDominio(raiz, { viejo: "@Viejo.com", vigente: "nuevo.com", quien: "victor" }), { ok: true, viejo: "viejo.com", vigente: "nuevo.com" });
+  // lo confirmado en la Oficina se suma a la variable del ambiente, y las cadenas se siguen hasta el vigente
+  const eq = equivalenciasDe({ RECEPTORES_DOMINIOS: "otro.cr=viejo.com" }, raiz);
+  assert.deepEqual([...eq].sort(), [["otro.cr", "nuevo.com"], ["viejo.com", "nuevo.com"]]);
+  assert.deepEqual(receptores("RV@viejo.com, rv@nuevo.com; rv@otro.cr", eq), ["rv@nuevo.com"], "una sola cuenta: una sola carta");
+  // si se invierte la decisión no queda un ciclo
+  declararDominio(raiz, { viejo: "nuevo.com", vigente: "viejo.com", quien: "victor" });
+  assert.deepEqual([...equivalenciasDe({}, raiz)], [["nuevo.com", "viejo.com"]]);
+  assert.equal(quitarDominio(raiz, "nuevo.com"), true); assert.equal(equivalenciasDe({}, raiz).size, 0);
+  // lo que Recepción detecta se agrupa por pareja de dominios
+  assert.deepEqual(parejasDeDominios([{ local: "rv", a: "rv@viejo.com", b: "rv@nuevo.com" }, { local: "ana", a: "ana@nuevo.com", b: "ana@viejo.com" }, { local: "x", a: "x@a.cr", b: "x@b.cr" }]).map(p => [p.dominios, p.buzones]),
+    [[["nuevo.com", "viejo.com"], 2], [["a.cr", "b.cr"], 1]]);
+
+  const db = new BaseDeDatos(":memory:");
+  const pieza = (frente, para) => ({ frente, para, asunto: `${frente} ${para}`, html: "<p>x</p>", casos: 1, companias: ["Uno"], proveedores: ["Proveedor A"] });
+  const c1 = db.abrirCorrida("comunicacion");
+  db.registrarCorreos(c1, [pieza("afuera", "rv@viejo.com"), pieza("afuera", "rv@nuevo.com"), pieza("adentro", "rv@nuevo.com"), pieza("afuera", "sin-casos@nuevo.com")]);
+  assert.equal(db.obsoletarCorreosDeDominio("Viejo.com"), 1);
+  assert.deepEqual(db.correos({ estado: "borrador" }).map(c => c.para).sort(), ["rv@nuevo.com", "rv@nuevo.com", "sin-casos@nuevo.com"]);
+  assert.deepEqual(db.correos({ estado: "borrador" })[0].proveedores, ["Proveedor A"], "cada correo guarda sus proveedores para filtrarlo (Error 50)");
+  // la corrida siguiente: lo que ya no se redacta (y la carta «adentro» del formato anterior) deja de estar pendiente;
+  // los temas internos son uno por causa y no se pisan entre sí
+  const c2 = db.abrirCorrida("comunicacion");
+  db.registrarCorreos(c2, [pieza("afuera", "rv@nuevo.com"), pieza("interno:periodo-fiscal", "oficina (interno)"), pieza("interno:cuenta-obsoleta", "oficina (interno)")]);
+  assert.equal(db.obsoletarCorreosAnteriores(c2), 2, "la «adentro» vieja y el receptor que ya no tiene casos");
+  assert.deepEqual(db.correos({ estado: "borrador" }).map(c => c.frente).sort(), ["afuera", "interno:cuenta-obsoleta", "interno:periodo-fiscal"]);
+});

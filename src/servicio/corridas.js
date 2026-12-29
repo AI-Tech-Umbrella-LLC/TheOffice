@@ -137,7 +137,9 @@ export class Corridas {
       const carpeta = join(this.raiz, r.carpeta || "");
       const piezas = (r.correos || []).map(c => ({ ...c, html: existsSync(join(carpeta, c.archivo || "")) ? readFileSync(join(carpeta, c.archivo), "utf8") : "" }));
       const ids = this.db.registrarCorreos(corridaId, piezas);
-      return { correos: ids.length };
+      // lo que esta corrida ya no redactó (receptor sin casos, dominio viejo, carta «adentro» del formato anterior) deja de estar pendiente
+      const obsoletos = this.db.obsoletarCorreosAnteriores(corridaId);
+      return { correos: ids.length, obsoletos };
     }
     // Cierre deja sus asientos sugeridos en la cola (fase 3B). Si la corrida no pudo calcularlos
     // (sin diarios, sin historial), no se tocan los que ya estaban.
@@ -235,6 +237,8 @@ export class Corridas {
       const completo = this.db.correo(c.id);
       const para = prueba ? destinoPrueba : c.para;
       if (!para) { fallos.push({ id: c.id, motivo: "sin destinatario" }); this.db.marcarCorreo(c.id, "fallo", { error: "sin destinatario" }); continue; }
+      // un tema interno sin buzón de oficina configurado (COMUNICACION_INTERNO_A) se lee en la Oficina: no hay a quién mandarlo
+      if (!String(para).includes("@")) { fallos.push({ id: c.id, motivo: "no es una dirección de correo" }); continue; }
       try {
         const r = await enviarCorreo({ cfg: this.cfg, para, asunto: (prueba ? `[PRUEBA · iba a ${c.para}] ` : "") + c.asunto, html: completo.html, responderA: completo.responder_a || null, transporte: this.transporteCorreo || null });
         this.db.marcarCorreo(c.id, "enviado", { enviadoA: r.desviado ? `${r.para} (ensayo; iba a ${r.desviado})` : r.para });
