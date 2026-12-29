@@ -25,6 +25,10 @@ const DIAS = 7;
 const dias = (a, b) => Math.round(Math.abs(new Date(a + "T00:00:00Z") - new Date(b + "T00:00:00Z")) / 86400000);
 const sumarDias = (f, n) => new Date(new Date(f + "T00:00:00Z").getTime() + n * 86400000).toISOString().slice(0, 10);
 const colones = x => Number(x).toLocaleString("es-CR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Error 53 (log del 27-dic): el signo es el de la moneda de la cuenta del banco, no siempre «₡».
+const SIGNO = { CRC: "₡", USD: "US$", EUR: "€" };
+export const signoDe = moneda => { const m = String(moneda || "CRC").toUpperCase(); return SIGNO[m] || `${m} `; };
+const plata = (monto, moneda) => `${signoDe(moneda)}${colones(monto)}`;
 const corto = ids => createHash("sha1").update(ids.slice().sort((a, b) => a - b).join(",")).digest("hex").slice(0, 8);
 const palabras = t => new Set(normal(t).split(" ").filter(w => w.length > 3 && !/^\d+$/.test(w)));
 const parecido = (a, b) => { const x = palabras(a), y = palabras(b); let n = 0; for (const w of x) if (y.has(w)) n++; return n; };
@@ -99,6 +103,8 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   const monedaCuenta = new Map(cuentasBanco.map(c => [c.id, idDe(c.currency_id) || null]));
   const extractos = db.extractos({ estado: "activo" });
   const estadoAsiento = db.estadoAsientosPorClave("extractos");
+  const monedas = await odoo.leer("res.currency", "search_read", [[], ["name"]], {}).catch(() => []);
+  const nombreMoneda = id => monedas.find(m => m.id === id)?.name || null;
   log(`${lineas.length} líneas de extracto en ${diarios.length} cuentas de banco`);
 
   // --- 1. Emparejar con los apuntes de la cuenta del banco
@@ -132,8 +138,27 @@ export async function ejecutar({ odoo, cfg, log, db }) {
     // movimiento del banco y no está «en tránsito».
     const transito = apuntes.filter(a => !usadosA.has(a.id) && a.date >= desde && a.date <= hasta && a.parent_state === "posted" && Math.abs(valor(a)) > 0.005)
       .map(a => ({ fecha: a.date, asiento: nombreDe(a.move_id), detalle: a.name || a.ref || "", tercero: nombreDe(a.partner_id) || null, monto: valor(a) }));
-    porDiario.set(d.id, { d, cia, enMoneda, cuentaId, mias, usadosL, transito, desde, hasta });
+    // la moneda del banco, con su id y su nombre: de ahí salen el signo y el tipo de cambio (Error 53)
+    const monedaId = enMoneda ? (monedaDiario || monedas.find(m => m.name === monedaExtracto)?.id || null) : (monedaCia || null);
+    const moneda = enMoneda ? (nombreMoneda(monedaDiario) || monedaExtracto || nombreDe(d.currency_id) || null) : (nombreMonedaCia || "CRC");
+    porDiario.set(d.id, { d, cia, enMoneda, cuentaId, mias, usadosL, transito, desde, hasta, monedaId, moneda });
   }
+  // Tipo de cambio de Odoo para las cuentas en moneda extranjera: el último con fecha ≤ la del movimiento (de la compañía
+  // o global). La tasa de Odoo es «moneda por colón»; colones por unidad = 1 / tasa.
+  const extranjeras = [...new Set([...porDiario.values()].filter(x => x.enMoneda && x.monedaId).map(x => x.monedaId))];
+  let tasas = [];
+  if (extranjeras.length) {
+    const tope = lineas.reduce((m, l) => (l.fecha > m ? l.fecha : m), lineas[0].fecha);
+    try { tasas = await odoo.leerTodo("res.currency.rate", [["currency_id", "in", extranjeras], ["name", "<=", tope]], ["currency_id", "company_id", "name", "rate"]); }
+    catch (e) { log(`Sin tipos de cambio de Odoo (${e.message}): no se proponen asientos en cuentas en moneda extranjera`); }
+  }
+  const tipoDe = (x, fecha) => {
+    const t = tasas.filter(t => idDe(t.currency_id) === x.monedaId && String(t.name).slice(0, 10) <= fecha && (!t.company_id || idDe(t.company_id) === idDe(x.d.company_id)) && Number(t.rate) > 0)
+      .sort((a, b) => String(b.name).localeCompare(String(a.name)) || (b.company_id ? 1 : 0) - (a.company_id ? 1 : 0))[0];
+    return t ? { tc: 1 / Number(t.rate), fecha: String(t.name).slice(0, 10) } : null;
+  };
+  const tc2 = t => (Math.round(t.tc * 100) / 100).toLocaleString("es-CR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const AVISO_MONEDA = (x, t) => `Cuenta en ${x.moneda}: el asiento lleva el monto en ${signoDe(x.moneda).trim()} y su equivalente en colones al tipo de cambio de Odoo del ${t.fecha} (${tc2(t)}). Revise el tipo de cambio antes de aprobar.`;
 
   // --- 2. Cuentas aprendidas por compañía: gasto de cargos bancarios e ingreso por intereses
   const aprendidas = new Map();
@@ -169,21 +194,30 @@ export async function ejecutar({ odoo, cfg, log, db }) {
 
   // transferencias: salida en un banco y entrada por el mismo monto en otro de la misma compañía
   const usadas = new Set();
-  const salidas = sueltas.filter(s => s.l.monto < 0 && !s.x.enMoneda), entradas = sueltas.filter(s => s.l.monto > 0 && !s.x.enMoneda);
+  // Entre dos cuentas en colones, o entre dos cuentas en la MISMA moneda extranjera (dólares con dólares): ahí el asiento
+  // lleva el monto en esa moneda y su equivalente en colones al tipo de cambio de Odoo de ese día. De dólares a colones
+  // es una compra o venta de divisas (los montos no calzan): no se propone.
+  const salidas = sueltas.filter(s => s.l.monto < 0 && (!s.x.enMoneda || s.x.monedaId)), entradas = sueltas.filter(s => s.l.monto > 0 && (!s.x.enMoneda || s.x.monedaId));
   for (const s of salidas) {
+    const t = s.x.enMoneda ? tipoDe(s.x, s.l.fecha) : null;
+    if (s.x.enMoneda && !t) continue;                    // sin tipo de cambio no hay cómo llevarlo a colones
     const e = entradas.filter(e => !usadas.has(e.l.id) && e.x.d.id !== s.x.d.id && idDe(e.x.d.company_id) === idDe(s.x.d.company_id) && Math.abs(e.l.monto + s.l.monto) < 0.005
+      && Boolean(e.x.enMoneda) === Boolean(s.x.enMoneda) && (!s.x.enMoneda || e.x.monedaId === s.x.monedaId)
       && dias(e.l.fecha, s.l.fecha) <= 3 && (s.tipo === "transferencia" || e.tipo === "transferencia" || e.l.fecha === s.l.fecha))
       .sort((a, b) => dias(a.l.fecha, s.l.fecha) - dias(b.l.fecha, s.l.fecha))[0];
     if (!e || usadas.has(s.l.id)) continue;
     usadas.add(s.l.id); usadas.add(e.l.id);
-    const monto = Math.abs(s.l.monto), clave = `extracto|transferencia|${s.l.id}|${e.l.id}`;
+    const enMon = Math.abs(s.l.monto), monto = t ? r2(enMon * t.tc) : enMon, clave = `extracto|transferencia|${s.l.id}|${e.l.id}`;
     const cia = idDe(s.x.d.company_id);
+    const mon = (signo) => t ? { monedaId: s.x.monedaId, moneda: s.x.moneda, montoMoneda: r2(signo * enMon) } : {};
     asientosSugeridos.push({ clave, origen: "extractos", mes: s.l.fecha.slice(0, 7), companiaId: cia, compania: nombreDe(s.x.d.company_id), fecha: s.l.fecha,
       diarioId: s.x.d.id, diario: s.x.d.name, referencia: `Transferencia entre cuentas propias ${s.l.fecha}`,
-      motivo: `Sale de ${s.x.d.name} y entra en ${e.x.d.name} (${e.l.fecha}) por ₡${colones(monto)}; no está registrada en ninguna de las dos.`,
+      motivo: t ? `Sale de ${s.x.d.name} y entra en ${e.x.d.name} (${e.l.fecha}) por ${plata(enMon, s.x.moneda)}, que al tipo de cambio ${tc2(t)} (Odoo, ${t.fecha}) son ₡${colones(monto)}; no está registrada en ninguna de las dos.`
+        : `Sale de ${s.x.d.name} y entra en ${e.x.d.name} (${e.l.fecha}) por ₡${colones(monto)}; no está registrada en ninguna de las dos.`,
+      ...(t ? { aviso: AVISO_MONEDA(s.x, t) } : {}),
       lineas: [
-        { cuentaId: e.x.cuentaId, cuenta: nombreDe(e.x.d.default_account_id), descripcion: `Transferencia desde ${s.x.d.name}: ${e.l.descripcion}`.slice(0, 200), debito: monto, credito: 0, rol: "banco-destino", extractoLineas: [e.l.id] },
-        { cuentaId: s.x.cuentaId, cuenta: nombreDe(s.x.d.default_account_id), descripcion: `Transferencia a ${e.x.d.name}: ${s.l.descripcion}`.slice(0, 200), debito: 0, credito: monto, rol: "banco-origen", extractoLineas: [s.l.id] }] });
+        { cuentaId: e.x.cuentaId, cuenta: nombreDe(e.x.d.default_account_id), descripcion: `Transferencia desde ${s.x.d.name}: ${e.l.descripcion}`.slice(0, 200), debito: monto, credito: 0, rol: "banco-destino", extractoLineas: [e.l.id], ...mon(1) },
+        { cuentaId: s.x.cuentaId, cuenta: nombreDe(s.x.d.default_account_id), descripcion: `Transferencia a ${e.x.d.name}: ${s.l.descripcion}`.slice(0, 200), debito: 0, credito: monto, rol: "banco-origen", extractoLineas: [s.l.id], ...mon(-1) }] });
     for (const [a, b] of [[s, e], [e, s]]) cambios.push({ id: a.l.id, estado: estadoAsiento.get(clave)?.estado === "rechazada" ? "pendiente" : "propuesta", tipo: "transferencia",
       emparejado: { otraCuenta: b.x.d.name, otraLinea: b.l.id, fecha: b.l.fecha }, asientoClave: clave });
   }
@@ -191,13 +225,19 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   // cargos e intereses: un asiento por banco y mes
   const grupos = new Map();
   for (const s of sueltas) {
-    if (usadas.has(s.l.id) || s.x.enMoneda || !["cargo", "interes"].includes(s.tipo)) continue;
+    if (usadas.has(s.l.id) || (s.x.enMoneda && !s.x.monedaId) || !["cargo", "interes"].includes(s.tipo)) continue;
     const k = `${s.tipo}|${s.x.d.id}|${s.l.fecha.slice(0, 7)}`;
     grupos.set(k, [...(grupos.get(k) || []), s]);
   }
   for (const [k, g] of grupos) {
     const [tipo, , mes] = k.split("|"), x = g[0].x, ciaId = idDe(x.d.company_id), ap = aprendidas.get(ciaId) || {};
-    const ids = g.map(s => s.l.id), total = r2(g.reduce((t, s) => t + Math.abs(s.l.monto), 0));
+    // en una cuenta en moneda extranjera cada movimiento va a colones con el tipo de cambio de su día
+    const tipos = x.enMoneda ? g.map(s => tipoDe(x, s.l.fecha)) : null;
+    if (tipos && tipos.some(t => !t)) continue;
+    const enMon = r2(g.reduce((t, s) => t + Math.abs(s.l.monto), 0));
+    const ids = g.map(s => s.l.id), total = tipos ? r2(g.reduce((t, s, i) => t + r2(Math.abs(s.l.monto) * tipos[i].tc), 0)) : enMon;
+    const mon = signo => tipos ? { monedaId: x.monedaId, moneda: x.moneda, montoMoneda: r2(signo * enMon) } : {};
+    const tUlt = tipos ? tipos[tipos.length - 1] : null;
     const clave = `extracto|${tipo === "cargo" ? "cargos" : "intereses"}|${x.d.id}|${mes}|${corto(ids)}`;
     const cuenta = tipo === "cargo" ? ap.gasto : ap.ingreso;
     const contra = { cuentaId: cuenta?.id ?? null, cuenta: cuenta ? cuenta.nombre : `(por definir: ${tipo === "cargo" ? "gasto bancario" : "ingreso por intereses"})`,
@@ -207,9 +247,9 @@ export async function ejecutar({ odoo, cfg, log, db }) {
     const fecha = g.map(s => s.l.fecha).sort().pop();
     asientosSugeridos.push({ clave, origen: "extractos", mes, companiaId: ciaId, compania: nombreDe(x.d.company_id), fecha, diarioId: x.d.id, diario: x.d.name,
       referencia: `${tipo === "cargo" ? "Cargos bancarios" : "Intereses ganados"} ${x.d.name} ${mes}`,
-      motivo: `${g.length === 1 ? "1 movimiento del extracto que no está" : `${g.length} movimientos del extracto que no están`} en libros, por ₡${colones(total)}: ${g.slice(0, 4).map(s => `${s.l.fecha} ${s.l.descripcion} ₡${colones(Math.abs(s.l.monto))}`).join(" · ")}${g.length > 4 ? " …" : ""}`,
-      aviso: cuenta ? null : `Falta la cuenta de ${tipo === "cargo" ? "gasto" : "ingreso"}: escriba su código en la línea antes de aprobar.`,
-      lineas: tipo === "cargo" ? [{ ...contra, debito: total, credito: 0 }, { ...banco, debito: 0, credito: total }] : [{ ...banco, debito: total, credito: 0 }, { ...contra, debito: 0, credito: total }] });
+      motivo: `${g.length === 1 ? "1 movimiento del extracto que no está" : `${g.length} movimientos del extracto que no están`} en libros, por ${plata(enMon, x.moneda)}${tipos ? ` (₡${colones(total)} al tipo de cambio de Odoo de cada día)` : ""}: ${g.slice(0, 4).map(s => `${s.l.fecha} ${s.l.descripcion} ${plata(Math.abs(s.l.monto), x.moneda)}`).join(" · ")}${g.length > 4 ? " …" : ""}`,
+      aviso: [cuenta ? null : `Falta la cuenta de ${tipo === "cargo" ? "gasto" : "ingreso"}: escriba su código en la línea antes de aprobar.`, tUlt ? AVISO_MONEDA(x, tUlt) : null].filter(Boolean).join(" ") || null,
+      lineas: tipo === "cargo" ? [{ ...contra, debito: total, credito: 0, ...mon(1) }, { ...banco, debito: 0, credito: total, ...mon(-1) }] : [{ ...banco, debito: total, credito: 0, ...mon(1) }, { ...contra, debito: 0, credito: total, ...mon(-1) }] });
     for (const s of g) { usadas.add(s.l.id); cambios.push({ id: s.l.id, estado: estadoAsiento.get(clave)?.estado === "rechazada" ? "pendiente" : "propuesta", tipo, asientoClave: clave, emparejado: null }); }
   }
 
@@ -229,7 +269,7 @@ export async function ejecutar({ odoo, cfg, log, db }) {
       .sort((a, b) => b.puntos - a.puntos).slice(0, 3);
     const tipo = cand.length ? (s.l.monto > 0 ? "cobro" : "pago") : s.tipo;
     cambios.push({ id: s.l.id, estado: "pendiente", tipo, emparejado: cand.length ? { candidatos: cand.map(({ puntos, ...c }) => c) } : null });
-    const fila = { compania: nombreDe(s.x.d.company_id), companiaId: ciaId, banco: s.x.d.name, fecha: s.l.fecha, descripcion: s.l.descripcion, monto: s.l.monto, candidatos: cand.map(({ puntos, ...c }) => c) };
+    const fila = { compania: nombreDe(s.x.d.company_id), companiaId: ciaId, banco: s.x.d.name, moneda: s.x.moneda, fecha: s.l.fecha, descripcion: s.l.descripcion, monto: s.l.monto, candidatos: cand.map(({ puntos, ...c }) => c) };
     if (s.l.monto > 0) cobros.push(fila); else pagos.push(fila);
   }
 
@@ -248,7 +288,7 @@ export async function ejecutar({ odoo, cfg, log, db }) {
     const sinLibros = r2(ls.filter(l => l.estado !== "en-libros" && l.estado !== "registrada" && (!ult || l.fecha <= ult.hasta)).reduce((t, l) => t + l.monto, 0));
     const enTransito = r2(x.transito.filter(a => !ult || a.fecha <= ult.hasta).reduce((t, a) => t + a.monto, 0));
     const diferencia = ult && saldoLibros != null ? r2(ult.saldo_final - saldoLibros) : null;
-    bancos.push({ compania: nombreDe(x.d.company_id), companiaId: idDe(x.d.company_id), diarioId: x.d.id, banco: x.d.name, moneda: x.enMoneda ? nombreDe(x.d.currency_id) : nombreDe(x.cia?.currency_id),
+    bancos.push({ compania: nombreDe(x.d.company_id), companiaId: idDe(x.d.company_id), diarioId: x.d.id, banco: x.d.name, moneda: x.moneda || (x.enMoneda ? nombreDe(x.d.currency_id) : nombreDe(x.cia?.currency_id)),
       desde: x.desde, hasta: x.hasta, lineas: ls.length, enLibros: cuenta("en-libros"), propuestas: cuenta("propuesta"), registradas: cuenta("registrada"), pendientes: cuenta("pendiente"),
       saldoExtracto: ult ? ult.saldo_final : null, alDia: ult ? ult.hasta : null, saldoLibros, diferencia, sinLibros, enTransito,
       sinExplicar: diferencia == null ? null : r2(diferencia - sinLibros + enTransito), transito: x.transito.slice(0, 50) });
@@ -266,15 +306,15 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   if (sinCuenta.length) alertas.push({ nivel: "alto", texto: `${sinCuenta.length} de esos asientos no tienen la cuenta de gasto o ingreso: no hay historial en ese banco. Escriba el código antes de aprobar.`, detalle: sinCuenta.slice(0, 6).map(a => `${a.compania}: ${a.referencia}`) });
   const conFactura = [...cobros, ...pagos].filter(c => c.candidatos.length);
   if (conFactura.length) alertas.push({ nivel: "info", texto: `${conFactura.length} cobros o pagos del banco coinciden con el saldo de una factura abierta: falta registrar el pago en Odoo.`,
-    detalle: conFactura.slice(0, 8).map(c => `${c.compania} — ${c.fecha} ₡${colones(Math.abs(c.monto))}: ${c.candidatos[0].factura} (${c.candidatos[0].tercero})`) });
+    detalle: conFactura.slice(0, 8).map(c => `${c.compania} — ${c.fecha} ${plata(Math.abs(c.monto), c.moneda)}: ${c.candidatos[0].factura} (${c.candidatos[0].tercero})`) });
   const sinId = [...cobros, ...pagos].filter(c => !c.candidatos.length);
   if (sinId.length) alertas.push({ nivel: "alto", texto: `${sinId.length} movimientos del banco sin registrar y sin factura que calce: hay que identificarlos.`,
-    detalle: sinId.slice(0, 8).map(c => `${c.compania} — ${c.banco} ${c.fecha}: ${c.descripcion} ₡${colones(c.monto)}`) });
+    detalle: sinId.slice(0, 8).map(c => `${c.compania} — ${c.banco} ${c.fecha}: ${c.descripcion} ${plata(c.monto, c.moneda)}`) });
   const descuadres = bancos.filter(b => b.sinExplicar != null && Math.abs(b.sinExplicar) > 0.01);
   if (descuadres.length) alertas.push({ nivel: "alto", texto: `${descuadres.length} bancos con una diferencia entre el extracto y los libros que no explican los movimientos pendientes: puede faltar un extracto anterior o haber un error en libros.`,
-    detalle: descuadres.slice(0, 8).map(b => `${b.compania} — ${b.banco} al ${b.alDia}: extracto ₡${colones(b.saldoExtracto)}, libros ₡${colones(b.saldoLibros)}, sin explicar ₡${colones(b.sinExplicar)}`) });
+    detalle: descuadres.slice(0, 8).map(b => `${b.compania} — ${b.banco} al ${b.alDia}: extracto ${plata(b.saldoExtracto, b.moneda)}, libros ${plata(b.saldoLibros, b.moneda)}, sin explicar ${plata(b.sinExplicar, b.moneda)}`) });
   if (totales.enTransito) alertas.push({ nivel: "info", texto: `${totales.enTransito} apuntes en libros que el banco no muestra (cheques o depósitos en tránsito, o registros de más).`,
-    detalle: bancos.filter(b => b.transito.length).slice(0, 6).map(b => `${b.compania} — ${b.banco}: ${b.transito.length} por ₡${colones(b.enTransito)}`) });
+    detalle: bancos.filter(b => b.transito.length).slice(0, 6).map(b => `${b.compania} — ${b.banco}: ${b.transito.length} por ${plata(b.enTransito, b.moneda)}`) });
   if (!alertas.length) alertas.push({ nivel: "ok", texto: "Todo lo del extracto está en libros y los saldos cuadran.", detalle: [] });
 
   return {

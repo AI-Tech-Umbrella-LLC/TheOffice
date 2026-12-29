@@ -124,6 +124,8 @@ export async function aprobarAutonomos({ db, corridas, odoo, cfg, log = () => {}
     let v = { ok: !forma.errores.length, errores: forma.errores };
     if (v.ok) { try { v = await validar(odoo, a, { db }); } catch (e) { v = { ok: false, errores: [`no se pudo validar: ${e.message}`] }; } }
     if (!v.ok) { out.retenidos.push({ id: a.id, compania: a.compania, referencia: a.referencia, motivo: v.errores.join(" ") }); continue; }
+    // Error 48: con extractos cargados y el pago sin aparecer en ellos, lo confirma una persona (pudo cancelarse con créditos fiscales)
+    if (a.pago && a.pago.estado === "no-aparece") { out.retenidos.push({ id: a.id, compania: a.compania, referencia: a.referencia, motivo: "El pago no aparece en los extractos cargados: confirme que no esté pagado antes de aprobar." }); continue; }
     db.decidirAsiento(a.id, "aprobada", QUIEN, `Autonomía #${aut.id}`);
     out.aprobados++;
     if (aplicaSola(cfg) && escrituraAsientos(cfg) && corridas) {

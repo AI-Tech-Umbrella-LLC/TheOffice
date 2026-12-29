@@ -278,6 +278,8 @@ export class BaseDeDatos {
     this.db.exec("CREATE INDEX IF NOT EXISTS asientos_estado ON asientos(estado, compania_id)");
     // fecha en que se revierte solo (revaluaciones de fin de mes: se revierten el día 1)
     if (!columnas("asientos").has("reversa")) this.db.exec("ALTER TABLE asientos ADD COLUMN reversa TEXT");
+    // JSON con lo que acompaña a la propuesta sin ser parte del asiento: { pago: { estado: hallado | no-aparece | sin-extractos, … } }
+    if (!columnas("asientos").has("extra")) this.db.exec("ALTER TABLE asientos ADD COLUMN extra TEXT");
     this.#tablaDiferidos();
     this.#tablaActivos();
     this.#tablaCierres();
@@ -1012,7 +1014,8 @@ export class BaseDeDatos {
   #filaAsiento(a) {
     if (!a) return null;
     const lineas = JSON.parse(a.lineas || "[]");
-    return { ...a, lineas, resultado: a.resultado ? JSON.parse(a.resultado) : null, porDefinir: lineas.some(l => !l.cuentaId) || !a.diario_id };
+    const { extra, ...resto } = a, mas = extra ? JSON.parse(extra) : {};
+    return { ...resto, lineas, resultado: a.resultado ? JSON.parse(a.resultado) : null, porDefinir: lineas.some(l => !l.cuentaId) || !a.diario_id, tipo: claseDeAsiento(a), pago: mas.pago || null };
   }
   #total(lineas) { return Math.round(lineas.reduce((t, l) => t + (Number(l.debito) || 0), 0) * 100) / 100; }
   proponerAsiento(a, quien) {
@@ -1033,6 +1036,14 @@ export class BaseDeDatos {
   sincronizarAsientos(corridaId, sugeridos, { origen = "cierre", reemplazarAnteriores = false } = {}) {
     const ahora = this.#ahora();
     let nuevos = 0, actualizados = 0, obsoletos = 0;
+    // Una contrapartida «por definir» toma la cuenta que una persona eligió la última vez para esa compañía y ese
+    // papel (la ganancia cambiaria de marzo es la misma de febrero): no se vuelve a preguntar cada mes (Error 46).
+    const extraDe = a => (a.pago ? JSON.stringify({ pago: a.pago }) : null);
+    const recordada = (a, l) => {
+      if (l.cuentaId || !/^contrapartida/.test(l.rol || "")) return l;
+      const antes = this.cuentaElegidaAntes(origen, a.companiaId, l.rol);
+      return antes ? { ...l, cuentaId: antes.cuentaId, cuenta: antes.cuenta, recordada: true, fuente: `la misma que eligió ${antes.quien || "el contador"} en el asiento #${antes.asiento}` } : l;
+    };
     this.transaccion(() => {
       const vistas = new Set();
       for (const a of sugeridos) {
@@ -1042,32 +1053,55 @@ export class BaseDeDatos {
           if (abierto.estado === "aprobada") continue;          // ya decidido: no se cambia por debajo
           // si una persona eligió el banco, se respeta su elección
           const previas = JSON.parse(abierto.lineas);
-          const lineas = a.lineas.map(l => { const p = previas.find(x => x.rol === l.rol && x.editada); return p && !l.cuentaId ? { ...l, cuentaId: p.cuentaId, cuenta: p.cuenta, editada: true, fuente: p.fuente } : l; });
+          const lineas = a.lineas.map(l => { const p = previas.find(x => x.rol === l.rol && x.editada); return p && !l.cuentaId ? { ...l, cuentaId: p.cuentaId, cuenta: p.cuenta, editada: true, fuente: p.fuente } : recordada(a, l); });
           const diarioEditado = abierto.diario_id && previas.some(x => x.editada);
-          this.correr(`UPDATE asientos SET corrida_id=?, mes=?, fecha=?, reversa=?, referencia=?, motivo=?, aviso=?, lineas=?, total=?, actualizado_en=?${diarioEditado ? "" : ", diario_id=?, diario=?"} WHERE id=?`,
-            corridaId, a.mes, a.fecha, a.reversa ?? null, a.referencia, a.motivo, a.aviso ?? null, JSON.stringify(lineas), this.#total(lineas), ahora,
+          this.correr(`UPDATE asientos SET corrida_id=?, mes=?, fecha=?, reversa=?, referencia=?, motivo=?, aviso=?, lineas=?, total=?, actualizado_en=?, extra=?${diarioEditado ? "" : ", diario_id=?, diario=?"} WHERE id=?`,
+            corridaId, a.mes, a.fecha, a.reversa ?? null, a.referencia, a.motivo, a.aviso ?? null, JSON.stringify(lineas), this.#total(lineas), ahora, extraDe(a),
             ...(diarioEditado ? [] : [a.diarioId ?? null, a.diario ?? null]), abierto.id);
           actualizados++;
           continue;
         }
         if (this.uno("SELECT id FROM asientos WHERE clave=? AND mes=? AND estado IN ('rechazada','aplicada')", a.clave, a.mes)) continue;
-        this.correr(`INSERT INTO asientos (clave, origen, corrida_id, mes, compania_id, compania, fecha, diario_id, diario, referencia, motivo, aviso, lineas, total, propuso, creado_en, reversa)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, a.clave, origen, corridaId, a.mes, a.companiaId, a.compania, a.fecha, a.diarioId ?? null, a.diario ?? null,
-          a.referencia, a.motivo, a.aviso ?? null, JSON.stringify(a.lineas), this.#total(a.lineas), `agente:${origen}`, ahora, a.reversa ?? null);
+        this.correr(`INSERT INTO asientos (clave, origen, corrida_id, mes, compania_id, compania, fecha, diario_id, diario, referencia, motivo, aviso, lineas, total, propuso, creado_en, reversa, extra)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, a.clave, origen, corridaId, a.mes, a.companiaId, a.compania, a.fecha, a.diarioId ?? null, a.diario ?? null,
+          a.referencia, a.motivo, a.aviso ?? null, JSON.stringify(a.lineas.map(l => recordada(a, l))), this.#total(a.lineas), `agente:${origen}`, ahora, a.reversa ?? null, extraDe(a));
         nuevos++;
       }
       for (const v of this.todos("SELECT id, clave, compania_id, mes, estado FROM asientos WHERE origen=? AND estado IN ('propuesta','aprobada')", origen)) {
         const reemplazado = reemplazarAnteriores && sugeridos.some(a => a.companiaId === v.compania_id && a.mes > (v.mes || ""));
-        if ((v.estado === "propuesta" && !vistas.has(v.clave)) || reemplazado) { this.correr("UPDATE asientos SET estado='obsoleta', actualizado_en=? WHERE id=?", ahora, v.id); obsoletos++; }
+        if ((v.estado === "propuesta" && !vistas.has(v.clave)) || reemplazado) {
+          // Error 56 (log del 27-dic): cada obsoleto dice por qué dejó de hacer falta
+          const nuevo = reemplazado ? sugeridos.find(a => a.companiaId === v.compania_id && a.mes > (v.mes || "")) : null;
+          this.correr("UPDATE asientos SET estado='obsoleta', nota=?, actualizado_en=? WHERE id=?", motivoObsoleto(origen, { fecha: ahora.slice(0, 10), mes: v.mes, mesNuevo: nuevo?.mes || null }), ahora, v.id); obsoletos++;
+        }
       }
     });
     return { nuevos, actualizados, obsoletos };
   }
-  asientos({ estado = "propuesta", companiaId = null, limite = 300 } = {}) {
+  // tipo: cierre | cambiario | diferidos | depreciacion | extractos (todos los del extracto) | extractos-transferencia |
+  // extractos-cargos | extractos-intereses | director (dictados o manuales). numero: el # de la Oficina o parte del
+  // número del asiento en Odoo (Error 52 del log del 27-dic). «todos» deja los obsoletos al final (Error 56).
+  asientos({ estado = "propuesta", companiaId = null, tipo = null, numero = null, limite = 300 } = {}) {
     const cond = [], p = [];
     if (estado !== "todos") { cond.push(estado === "abiertos" ? "estado IN ('propuesta','aprobada')" : "estado=?"); if (estado !== "abiertos") p.push(estado); }
     if (companiaId) { cond.push("compania_id=?"); p.push(companiaId); }
-    return this.todos(`SELECT * FROM asientos${cond.length ? " WHERE " + cond.join(" AND ") : ""} ORDER BY compania, id LIMIT ?`, ...p, limite).map(a => this.#filaAsiento(a));
+    if (tipo) {
+      const sub = /^extractos-(transferencia|cargos|intereses)$/.exec(tipo);
+      if (sub) { cond.push("origen='extractos' AND clave LIKE ?"); p.push(`extracto|${sub[1]}|%`); }
+      else if (tipo === "director") cond.push("origen IN ('director','manual')");
+      else { cond.push("origen=?"); p.push(tipo); }
+    }
+    const num = String(numero ?? "").trim().replace(/^#/, "");
+    if (num) { cond.push("(id=? OR move_name LIKE ?)"); p.push(/^\d+$/.test(num) ? Number(num) : -1, `%${num}%`); }
+    return this.todos(`SELECT * FROM asientos${cond.length ? " WHERE " + cond.join(" AND ") : ""} ORDER BY (estado='obsoleta'), compania, id LIMIT ?`, ...p, limite).map(a => this.#filaAsiento(a));
+  }
+  // La última cuenta que una persona eligió para esa contrapartida en esa compañía (asientos ya aprobados o creados).
+  cuentaElegidaAntes(origen, companiaId, rol) {
+    for (const a of this.todos("SELECT id, lineas, decidio FROM asientos WHERE origen=? AND compania_id=? AND estado IN ('aprobada','aplicada') ORDER BY id DESC LIMIT 12", origen, companiaId)) {
+      const l = JSON.parse(a.lineas || "[]").find(x => x.rol === rol && x.cuentaId && (x.editada || x.recordada));
+      if (l) return { cuentaId: l.cuentaId, cuenta: l.cuenta, asiento: a.id, quien: a.decidio };
+    }
+    return null;
   }
   asiento(id) { return this.#filaAsiento(this.uno("SELECT * FROM asientos WHERE id=?", id)); }
   // Solo mientras está propuesto: fecha, diario y la cuenta de alguna línea (el banco por definir).
@@ -1571,6 +1605,21 @@ export function generarClave(n = 12) {
   const b = randomBytes(n); let out = "";
   for (let i = 0; i < n; i++) out += ALFABETO[b[i] % ALFABETO.length];
   return out;
+}
+
+// De dónde salió un asiento propuesto, para filtrarlo y nombrarlo (Error 52).
+// Mismos nombres que usa Autonomía: cierre | cambiario | diferidos | depreciacion | extractos-cargos | extractos-intereses |
+// extractos-transferencia; lo dictado al Director o hecho a mano es «director».
+export function claseDeAsiento(a) {
+  if (a.origen === "extractos") { const t = String(a.clave || "").split("|")[1]; return t ? `extractos-${t}` : "extractos"; }
+  return a.origen === "manual" ? "director" : a.origen;
+}
+// Por qué un asiento propuesto quedó obsoleto (Error 56): lo que ve el contador en la tarjeta.
+export function motivoObsoleto(origen, { fecha, mes = null, mesNuevo = null } = {}) {
+  if (mesNuevo) return `Obsoleto desde el ${fecha}: lo reemplaza la propuesta de ${mesNuevo}, que ya incluye ${mes ? `lo de ${mes}` : "este movimiento"}. No hay que hacer nada con este.`;
+  if (origen === "cierre") return `Obsoleto desde el ${fecha}: en esa corrida la cuenta ya no arrastraba saldo (el pago quedó registrado en Odoo o la cuenta se liquidó). No hay que hacer nada con este.`;
+  if (origen === "extractos") return `Obsoleto desde el ${fecha}: en esa corrida esos movimientos del extracto ya estaban en libros, se ignoraron o el extracto se anuló. No hay que hacer nada con este.`;
+  return `Obsoleto desde el ${fecha}: la corrida de ese día ya no lo propone (lo que lo originaba cambió en Odoo). No hay que hacer nada con este.`;
 }
 
 export const sinTildes = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");

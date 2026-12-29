@@ -188,11 +188,15 @@ function revisarSaldos(movs, saldoAnterior) {
 const RE_CARGO = /comision|cargo (por|de|admin|mensual|servicio)|manejo de cuenta|mantenimiento de cuenta|membresia|anualidad|timbre|impuesto|\biva\b|retencion|penalidad|cobro admin|servicio bancario|sobregiro|chequera|costo (de )?(transferencia|sinpe)|\bcom\b|cargo automatico/;
 const RE_INTERES = /interes(es)?( ganados?| sobre saldo| acreditados?| a favor)?|rendimiento/;
 const RE_TRANSF = /transf|traspaso|\btef\b|sinpe|\bach\b|entre cuentas|cuenta propia|mismo titular/;
-export const esTextoCargo = t => RE_CARGO.test(normal(t));
+// El pago de una obligación (IVA, renta, retenciones, CCSS, planilla) NO es un cargo del banco aunque diga «IVA» o
+// «impuesto»: es justo el pago que Cierre busca en el extracto para liquidar la cuenta (Error 48 del log del 27-dic).
+const RE_OBLIGACION = /\b(pago|pagos|cancelacion|declaracion)\b.*\b(iva|impuestos?|renta|retencion(es)?|hacienda|tributa\w*|ccss|caja|planilla|sicere|ins|riesgos|municipal\w*|patente)\b|ministerio de hacienda|\btributacion\b|tesoreria nacional|\bccss\b|caja costarricense|\bsicere\b|\bd ?(101|103|104|150)\b/;
+export const esPagoDeObligacion = t => RE_OBLIGACION.test(normal(t));
+export const esTextoCargo = t => { const x = normal(t); return RE_CARGO.test(x) && !RE_OBLIGACION.test(x); };
 export const esTextoInteres = t => RE_INTERES.test(normal(t));
 export function clasificarTexto(descripcion, monto) {
   const t = normal(descripcion);
-  if (monto < 0 && RE_CARGO.test(t)) return "cargo";
+  if (monto < 0 && RE_CARGO.test(t) && !RE_OBLIGACION.test(t)) return "cargo";
   if (monto > 0 && RE_INTERES.test(t)) return "interes";
   if (RE_TRANSF.test(t)) return "transferencia";
   return monto > 0 ? "entrada" : "salida";

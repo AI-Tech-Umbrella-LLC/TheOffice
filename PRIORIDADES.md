@@ -17,6 +17,18 @@ Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este or
   proveedor» y «Revisar en la oficina» (44); «Qué pasó» de un tiquete dice «Es un tiquete electrónico, no se puede
   registrar en la contabilidad» (45).
 
+- **Aprobaciones → Asientos** (`fix/log-27dic-aprobaciones`; Errores 46–49 y 52–56): al diferencial cambiario sin cuentas
+  se le sugiere la que usan los demás clientes (número, nombre y tipo) y se usa o se crea desde la misma tarjeta, por el
+  flujo de «Cambios al plan de cuentas» (crear en Odoo sigue pidiendo `PERMITIR_ESCRITURA_CUENTAS`); la elección se recuerda
+  el mes siguiente (46). Cada línea trae el número de su cuenta (47). Los pagos pendientes del cierre se buscan en los
+  extractos: si el pago está, el asiento toma su fecha y su banco; si no aparece o no hay extractos se propone igual con su
+  aviso (créditos fiscales → verificar en la OVi con el plugin), y la autonomía no aprueba sola lo que no aparece; el pago
+  de una obligación ya no se confunde con un cargo del banco (48). Aviso de los estados de cuenta que faltan (49). Filtros
+  por tipo, compañía y número (52). Cuentas en dólares: US$ y su equivalente en colones al tipo de cambio de Odoo, también
+  en el asiento que va a Odoo; el informe de Extractos usa el signo de cada banco (53). «Sí, registrarlo como se propone»
+  para transferencias propias, intereses y cargos (pide `PERMITIR_ESCRITURA_ASIENTOS`) (54). Aprobar, rechazar, cambiar
+  fecha o cuenta de varios a la vez (55). Los obsoletos dicen por qué y van aparte (56). 182 pruebas.
+
 ## Estado (22-dic-2026)
 
 - Repo en `AI-Tech-Umbrella-LLC/TheOffice` (transferido el 21-dic; `memogrg/TheOffice` redirige). `main` protegido: PR + check

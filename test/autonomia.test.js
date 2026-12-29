@@ -74,6 +74,11 @@ test("Autónomo: lo nuevo se aprueba solo si pasa las validaciones; lo incomplet
   assert.equal(db.asientos({ estado: "propuesta" }).length, 2, "la incompleta y la de otra compañía siguen esperando");
   const h = autonomia.historial(db, {}).find(f => f.tipo === "cambiario" && f.companiaId === 1);
   assert.equal(h.meses["2026-03"].solas, 1, "lo aprobado solo no cuenta como decisión de una persona");
+  // Error 48 (log del 27-dic): con extractos cargados y el pago sin aparecer en ellos, ni la autonomía lo aprueba sola
+  db.sincronizarAsientos(null, [sugerido(1, "2026-03", { clave: "cambiario|1|2026-03|c", pago: { estado: "no-aparece" } })], { origen: "cambiario" });
+  const r3 = await autonomia.aprobarAutonomos({ db, corridas: null, odoo: new OdooSimulado(odooSim()), cfg: {} });
+  assert.equal(r3.aprobados, 0);
+  assert.ok(r3.retenidos.some(x => /no aparece en los extractos/.test(x.motivo)));
 });
 
 test("Con AUTONOMIA_APLICAR=si se crea en Odoo; si falla, ese tipo × compañía pierde la autonomía", async () => {

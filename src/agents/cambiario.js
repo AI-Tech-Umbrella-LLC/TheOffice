@@ -13,7 +13,8 @@
 // Límite conocido: los abiertos de clientes y proveedores son los de HOY con fecha hasta fin de mes;
 // corrido a inicio del mes siguiente es exacto, para meses viejos descuenta pagos posteriores.
 import { sumarMeses } from "../lib/meses.js";
-import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, colones } from "../lib/contable.js";
+import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, colones, codigosDeCuentas } from "../lib/contable.js";
+import { estandarDiferencial, sugerenciaPara, textoSugerencia } from "../lib/diferencial.js";
 import { ultimoDia } from "./cierre.js";
 import { capturarTipoCambio, tasaVentaDe, tasasFijas, API_POR_DEFECTO } from "../lib/tipoCambio.js";
 
@@ -87,6 +88,32 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
     }
   } catch (e) { log(`Sin revisar cuentas sin moneda: ${e.message}`); }
 
+  // Error 46 (log del 27-dic): a la compañía sin cuentas de diferencial configuradas se le sugiere la que usan los
+  // demás clientes (código, nombre y tipo), y si ya la tiene en su plan, cuál es. Se lee solo si hace falta.
+  let estandar;
+  const cargarEstandar = async () => {
+    if (estandar !== undefined) return estandar;
+    const conCfg = companias.filter(c => idDe(c.income_currency_exchange_account_id) || idDe(c.expense_currency_exchange_account_id));
+    const ids = [...new Set(conCfg.flatMap(c => [idDe(c.income_currency_exchange_account_id), idDe(c.expense_currency_exchange_account_id)]).filter(Boolean))];
+    const cuentas = new Map();
+    try {
+      if (ids.length) {
+        const datos = await odoo.leer("account.account", "search_read", [[["id", "in", ids]], ["name", "account_type", "code"]], {});
+        const codigos = await codigosDeCuentas(odoo, { companias: conCfg.map(c => c.id), dominio: [["id", "in", ids]], log });
+        for (const c of datos) cuentas.set(c.id, { codigo: codigos.get(c.id) || c.code || "", nombre: String(c.name ?? ""), tipo: c.account_type });
+      }
+    } catch (e) { log(`Sin leer la estructura de diferencial de los demás clientes: ${e.message}`); }
+    return (estandar = estandarDiferencial(companias, cuentas));
+  };
+  const planDe = async cia => { try { return await odoo.leerTodo("account.account", [["company_ids", "in", [cia]]], ["code", "name", "deprecated"], { context: { allowed_company_ids: [cia] } }); } catch { return []; } };
+  const diarioComoLosDemas = async (cia, nombre) => {
+    if (!nombre) return null;
+    try {
+      const ds = await odoo.leer("account.journal", "search_read", [[["company_id", "=", cia], ["type", "=", "general"]], ["name"]], { context: { allowed_company_ids: [cia] } });
+      return ds.find(d => String(d.name).trim().toLowerCase() === String(nombre).trim().toLowerCase()) || null;
+    } catch { return null; }
+  };
+
   const resultado = [], asientosSugeridos = [];
   for (const cia of companias) {
     const mias = items.filter(i => i.ciaId === cia.id && i.monedaId && i.monedaId !== idDe(cia.currency_id));
@@ -106,21 +133,29 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
         fuente: `${mon} ${colones(i.enMoneda)} × ${porMoneda[mon].tipoCambio} = ${colones(revaluado)}; en libros ${colones(i.libros)}` });
     }
     const ganancia = r2(lineas.reduce((t, l) => t + l.debito, 0)), perdida = r2(lineas.reduce((t, l) => t + l.credito, 0));
-    const ctaG = cia.income_currency_exchange_account_id, ctaP = cia.expense_currency_exchange_account_id, diario = cia.currency_exchange_journal_id;
+    const ctaG = cia.income_currency_exchange_account_id, ctaP = cia.expense_currency_exchange_account_id;
+    let diario = cia.currency_exchange_journal_id, avisoDiario = "";
     const fila = { compania: cia.name, companiaId: cia.id, mes, monedas: porMoneda, partidas: mias.length, ajustes: lineas.length, ganancia, perdida, neto: r2(ganancia - perdida),
       sinTasa, sinConfiguracion: !ctaG || !ctaP || !diario };
     resultado.push(fila);
     if (!lineas.length) continue;
+    let sugG = null, sugP = null;
+    if ((ganancia && !ctaG) || (perdida && !ctaP) || !diario) {
+      const est = await cargarEstandar(), plan = (ganancia && !ctaG) || (perdida && !ctaP) ? await planDe(cia.id) : [];
+      if (ganancia && !ctaG) sugG = sugerenciaPara(est.ganancia, plan);
+      if (perdida && !ctaP) sugP = sugerenciaPara(est.perdida, plan);
+      if (!diario) { const d = await diarioComoLosDemas(cia.id, est.diario); if (d) { diario = [d.id, d.name]; avisoDiario = ` La compañía no tiene diario de diferencias de cambio configurado: se propone su diario «${d.name}», el mismo nombre que usan los demás clientes.`; } }
+    }
     // contrapartidas: ganancia (crédito) por los aumentos, pérdida (débito) por las disminuciones
     if (ganancia) lineas.push(ctaG ? { cuentaId: idDe(ctaG), cuenta: nombreDe(ctaG), descripcion: `Ganancia cambiaria ${mes}`, debito: 0, credito: ganancia, rol: "contrapartida", fuente: "cuenta de ganancia cambiaria de la compañía" }
-      : { cuentaId: null, cuenta: "(ganancia cambiaria por definir)", descripcion: `Ganancia cambiaria ${mes}`, debito: 0, credito: ganancia, rol: "contrapartida", fuente: "la compañía no tiene cuenta de ganancia cambiaria configurada" });
+      : { cuentaId: null, cuenta: "(ganancia cambiaria por definir)", descripcion: `Ganancia cambiaria ${mes}`, debito: 0, credito: ganancia, rol: "contrapartida", fuente: "la compañía no tiene cuenta de ganancia cambiaria configurada" + (sugG ? ". " + textoSugerencia(sugG) : ""), ...(sugG ? { sugerencia: sugG } : {}) });
     if (perdida) lineas.push(ctaP ? { cuentaId: idDe(ctaP), cuenta: nombreDe(ctaP), descripcion: `Pérdida cambiaria ${mes}`, debito: perdida, credito: 0, rol: "contrapartida-perdida", fuente: "cuenta de pérdida cambiaria de la compañía" }
-      : { cuentaId: null, cuenta: "(pérdida cambiaria por definir)", descripcion: `Pérdida cambiaria ${mes}`, debito: perdida, credito: 0, rol: "contrapartida-perdida", fuente: "la compañía no tiene cuenta de pérdida cambiaria configurada" });
+      : { cuentaId: null, cuenta: "(pérdida cambiaria por definir)", descripcion: `Pérdida cambiaria ${mes}`, debito: perdida, credito: 0, rol: "contrapartida-perdida", fuente: "la compañía no tiene cuenta de pérdida cambiaria configurada" + (sugP ? ". " + textoSugerencia(sugP) : ""), ...(sugP ? { sugerencia: sugP } : {}) });
     asientosSugeridos.push({ clave: `cambiario|${cia.id}|${mes}`, origen: "cambiario", mes, companiaId: cia.id, compania: cia.name, fecha, reversa,
       diarioId: idDe(diario) || null, diario: nombreDe(diario) || null,
       referencia: `Diferencial cambiario no realizado al ${fecha}`,
       motivo: `Revaluación de ${lineas.length - (ganancia ? 1 : 0) - (perdida ? 1 : 0)} saldos en moneda extranjera (${Object.entries(porMoneda).map(([m, v]) => `${m} a ${v.tipoCambio}`).join(", ")}): ganancia ₡${colones(ganancia)}, pérdida ₡${colones(perdida)}. Se revierte el ${reversa}.`,
-      aviso: tasaFija ? (bccr.aproximado ? `Tipo de cambio USD ${tasaFija}: venta del BCCR del ${bccr.fecha}, el último día guardado del mes (no se consiguió el del ${fecha}). Si el del ${fecha} fue otro, fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.` : `Tipo de cambio USD ${tasaFija}: venta del BCCR del último día del mes (${bccr.fuente}).`) : `El tipo de cambio es el que tiene Odoo a fin de mes; la firma usa el de VENTA del BCCR del último día: no se pudo leer de Hacienda; fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.`, lineas });
+      aviso: (tasaFija ? (bccr.aproximado ? `Tipo de cambio USD ${tasaFija}: venta del BCCR del ${bccr.fecha}, el último día guardado del mes (no se consiguió el del ${fecha}). Si el del ${fecha} fue otro, fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.` : `Tipo de cambio USD ${tasaFija}: venta del BCCR del último día del mes (${bccr.fuente}).`) : `El tipo de cambio es el que tiene Odoo a fin de mes; la firma usa el de VENTA del BCCR del último día: no se pudo leer de Hacienda; fíjelo en CAMBIARIO_TASAS (${mes}=…) y vuelva a correr.`) + avisoDiario, lineas });
   }
   resultado.sort((a, b) => Math.abs(b.neto) - Math.abs(a.neto));
 
@@ -134,7 +169,7 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
     texto: `${asientosSugeridos.length} asientos de diferencial cambiario al ${fecha} propuestos en Aprobaciones → Asientos (ganancia ₡${colones(totales.ganancia)}, pérdida ₡${colones(totales.perdida)}); cada uno se revierte el ${reversa}.`,
     detalle: resultado.filter(r => r.ajustes).slice(0, 8).map(r => `${r.compania}: neto ₡${colones(r.neto)} (${r.ajustes} saldos)`) });
   const sc = resultado.filter(r => r.sinConfiguracion && r.ajustes);
-  if (sc.length) alertas.push({ nivel: "alto", texto: `${sc.length} compañías con saldos en dólares sin cuentas o diario de diferencial cambiario configurados: el asiento queda con la contrapartida por definir.`,
+  if (sc.length) alertas.push({ nivel: "alto", texto: `${sc.length} compañías con saldos en dólares sin cuentas o diario de diferencial cambiario configurados: el asiento queda con la contrapartida por definir. En Aprobaciones cada uno trae sugerida la cuenta que usan los demás clientes y se puede usar o crear ahí mismo.`,
     detalle: sc.slice(0, 8).map(r => r.compania) });
   if (!tasaFija) alertas.push({ nivel: "alto", texto: `Sin tipo de VENTA del BCCR para el ${fecha}: los asientos usan el tipo de Odoo. Fíjelo en CAMBIARIO_TASAS (${mes}=…) o revise que la Oficina llegue a api.hacienda.go.cr.`, detalle: [] });
   else if (bccr.aproximado) alertas.push({ nivel: "info", texto: `El tipo de cambio del ${fecha} no se consiguió: se usó el del ${bccr.fecha} (${tasaFija}). Confírmelo o fíjelo en CAMBIARIO_TASAS.`, detalle: [] });

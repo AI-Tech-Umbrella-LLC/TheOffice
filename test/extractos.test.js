@@ -32,6 +32,10 @@ test("Montos y columnas como los dan los bancos", () => {
   assert.deepEqual(m, { fecha: 1, referencia: 2, descripcion: 3, debito: 4, credito: 5, saldo: 6 });
   assert.equal(clasificarTexto("COMISION TRANSFERENCIA SINPE", -250), "cargo");
   assert.equal(clasificarTexto("INTERESES GANADOS", 1200), "interes");
+  // Error 48 (log del 27-dic): el pago de una obligación no es un cargo del banco aunque diga IVA, impuesto o retención
+  for (const t of ["PAGO D-104 IVA FEBRERO", "PAGO IMPUESTOS MINISTERIO DE HACIENDA", "PAGO RETENCIONES D-103", "CCSS PLANILLA 02/2026", "PAGO IMPUESTO RENTA"]) assert.equal(clasificarTexto(t, -60000), "salida", t);
+  assert.equal(clasificarTexto("IVA SOBRE COMISION", -32), "cargo");
+  assert.equal(clasificarTexto("RETENCION IMPUESTO RENTA S/INTERESES", -15), "cargo");
   assert.equal(clasificarTexto("TRANSF A CTA 100-02", -5000), "transferencia");
 });
 

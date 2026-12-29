@@ -10,6 +10,7 @@
 // B1/B2 separa los asientos sin FE porque no los bloquea la confirmación de Hacienda.
 import { canon } from "../catalogo.js";
 import { alFallar } from "./autonomia.js";
+import { proponer as proponerCambio, aplicar as aplicarCambio, escrituraCuentas } from "./cambios.js";
 
 const r2 = x => Math.round((Number(x) || 0) * 100) / 100;
 const idDe = v => (Array.isArray(v) ? v[0] : v);
@@ -126,7 +127,7 @@ export async function aplicar({ corridas, db, id, quien }) {
     const creado = await odoo.escribir("account.move", "create", [{
       move_type: "entry", company_id: CID, journal_id: a.diario_id, date: fecha, ref,
       line_ids: lin.map(l => [0, 0, { account_id: l.cuentaId, name: l.descripcion || a.referencia || "", debit: r2(l.debito), credit: r2(l.credito),
-        ...(l.partnerId ? { partner_id: l.partnerId } : {}), ...(l.monedaId ? { currency_id: l.monedaId, amount_currency: 0 } : {}) }])
+        ...(l.partnerId ? { partner_id: l.partnerId } : {}), ...(l.monedaId ? { currency_id: l.monedaId, amount_currency: invertir ? -r2(l.montoMoneda) : r2(l.montoMoneda) } : {}) }])
     }], ctx);
     const id = Array.isArray(creado) ? creado[0] : creado;
     if (!invertir) moveId = id;
@@ -205,3 +206,174 @@ export async function apartarBloqueados({ odoo, db, r, log = () => {} }) {
   log(`${fuera.length} asientos apartados por candado o mes cerrado`);
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lo que hace una persona con un asiento propuesto (log del 27-dic). Cada función devuelve el resultado o
+// { error, codigo }; las usan la API de a uno y la de varios a la vez (Error 55).
+
+// Fecha, diario (y con él el banco de la contrapartida) o la cuenta de una línea por código.
+export async function editar({ corridas, db, id, cuerpo = {}, quien }) {
+  const a = db.asiento(Number(id));
+  if (!a) return { error: "No existe ese asiento.", codigo: 404 };
+  if (a.estado !== "propuesta") return { error: `El asiento ya está ${a.estado}.`, codigo: 409 };
+  const cambios = {};
+  if (cuerpo.fecha) { if (!/^\d{4}-\d{2}-\d{2}$/.test(cuerpo.fecha)) return { error: "Fecha inválida (AAAA-MM-DD).", codigo: 400 }; cambios.fecha = cuerpo.fecha; }
+  if (cuerpo.diarioId) {
+    const d = (await opciones({ corridas, companiaId: a.compania_id })).find(x => x.id === Number(cuerpo.diarioId));
+    if (!d) return { error: "Ese diario no es de la compañía.", codigo: 400 };
+    cambios.diarioId = d.id; cambios.diario = d.nombre;
+    // un pago: el banco del diario elegido pasa a la contrapartida
+    if (d.cuentaId && ["bank", "cash"].includes(d.tipo) && a.lineas.some(l => l.rol === "contrapartida"))
+      cambios.lineas = a.lineas.map(l => l.rol === "contrapartida" ? { ...l, cuentaId: d.cuentaId, cuenta: d.cuenta, editada: true, fuente: `elegido por ${quien}` } : l);
+  }
+  // cuentas por código para las líneas que no la tienen (o las de contrapartida), en el plan de esa compañía
+  if (Array.isArray(cuerpo.cuentas) && cuerpo.cuentas.length) {
+    const r = await cuentasPorCodigo({ corridas, companiaId: a.compania_id, codigos: cuerpo.cuentas.map(c => c.codigo), cache: cuerpo.cache || null });
+    const lineas = (cambios.lineas || a.lineas).map(l => ({ ...l }));
+    for (const c of cuerpo.cuentas) {
+      const l = lineas[Number(c.indice)];
+      if (!l || (l.cuentaId && !/^contrapartida/.test(l.rol || ""))) return { error: `La línea ${Number(c.indice) + 1} no se puede cambiar aquí.`, codigo: 400 };
+      const cta = r.get(String(c.codigo).trim());
+      if (!cta) return { error: `La cuenta ${c.codigo} no existe (o está obsoleta) en el plan de ${a.compania}.`, codigo: 400 };
+      Object.assign(l, { cuentaId: cta.id, cuenta: `${cta.code} ${cta.name}`, editada: true, fuente: `elegida por ${quien}` });
+    }
+    cambios.lineas = lineas;
+  }
+  if (!Object.keys(cambios).length) return { error: "Nada que cambiar (fecha, diarioId o cuentas).", codigo: 400 };
+  db.editarAsiento(a.id, cambios, quien);
+  return { asiento: db.asiento(a.id) };
+}
+
+export async function aprobar({ corridas, db, id, quien, nota = null }) {
+  const a = db.asiento(Number(id));
+  if (!a) return { error: "No existe ese asiento.", codigo: 404 };
+  if (a.estado !== "propuesta") return { error: `El asiento ya está ${a.estado}.`, codigo: 409 };
+  const forma = revisarForma(a);
+  if (forma.errores.length) return { error: forma.errores.join(" "), codigo: 400 };
+  let v = { ok: true, errores: [], avisos: [] };
+  try { v = await validar(corridas.crearCliente({ meta: { escribe: false } }), a, { db }); }
+  catch (e) { v.avisos.push(`No se pudo validar contra Odoo ahora: ${e.message}`); }
+  if (!v.ok) return { error: "No se puede aprobar: " + v.errores.join(" "), codigo: 400 };
+  db.decidirAsiento(a.id, "aprobada", quien, nota);
+  return { ok: true, avisos: v.avisos, mensaje: escrituraAsientos(corridas.cfg) ? "Aprobado. Ya se puede crear en Odoo." : "Aprobado. Crearlo en Odoo requiere PERMITIR_ESCRITURA_ASIENTOS=si." };
+}
+
+// Error 54: «Sí, registrarlo como se propone» — aprobar y crear en Odoo en un solo paso. Es el clic de una persona
+// sobre un asiento que ve completo; sigue exigiendo PERMITIR_ESCRITURA_ASIENTOS=si y las mismas validaciones.
+// Empieza por los tipos simples del extracto: transferencias propias, intereses y cargos bancarios.
+export const REGISTRO_DIRECTO = ["extractos-transferencia", "extractos-intereses", "extractos-cargos"];
+export async function registrar({ corridas, db, id, quien }) {
+  const a = db.asiento(Number(id));
+  if (!a) return { error: "No existe ese asiento.", codigo: 404 };
+  if (!REGISTRO_DIRECTO.includes(a.tipo)) return { error: "El registro en un paso es para transferencias propias, intereses y cargos bancarios del extracto; este asiento se aprueba y se crea por separado.", codigo: 400 };
+  if (!escrituraAsientos(corridas.cfg)) return { error: "PERMITIR_ESCRITURA_ASIENTOS no es 'si': la Oficina todavía no puede crear asientos en Odoo. Apruébelo y quedará listo para cuando se habilite.", codigo: 403 };
+  if (a.estado === "propuesta") { const r = await aprobar({ corridas, db, id: a.id, quien, nota: "Registrado como se propone" }); if (r.error) return r; }
+  else if (a.estado !== "aprobada") return { error: `El asiento ya está ${a.estado}.`, codigo: 409 };
+  return aplicar({ corridas, db, id: a.id, quien });
+}
+
+// Error 55: varios a la vez. accion: aprobar | rechazar | fecha | cuenta | registrar. Cada asiento se trata por separado
+// (cada compañía tiene su plan y sus candados) y se informa cuáles pasaron y cuáles no, con el porqué.
+export async function enLote({ corridas, db, ids = [], accion, fecha = null, codigo = null, motivo = null, quien }) {
+  const lista = [...new Set((ids || []).map(Number).filter(Boolean))].slice(0, 300);
+  if (!lista.length) return { error: "No hay asientos seleccionados.", codigo: 400 };
+  if (!["aprobar", "rechazar", "fecha", "cuenta", "registrar"].includes(accion)) return { error: "Acción inválida: aprobar, rechazar, fecha, cuenta o registrar.", codigo: 400 };
+  if (accion === "fecha" && !/^\d{4}-\d{2}-\d{2}$/.test(String(fecha || ""))) return { error: "Fecha inválida (AAAA-MM-DD).", codigo: 400 };
+  if (accion === "cuenta" && !String(codigo || "").trim()) return { error: "Falta el código de la cuenta.", codigo: 400 };
+  const cache = new Map(), resultados = [];
+  for (const id of lista) {
+    const a = db.asiento(id);
+    let r;
+    try {
+      if (!a) r = { error: "No existe." };
+      else if (accion === "aprobar") r = await aprobar({ corridas, db, id, quien });
+      else if (accion === "rechazar") r = a.estado === "propuesta" && db.decidirAsiento(id, "rechazada", quien, motivo || null) ? { ok: true } : { error: `Ya está ${a.estado}.` };
+      else if (accion === "fecha") r = await editar({ corridas, db, id, cuerpo: { fecha }, quien });
+      else if (accion === "registrar") r = await registrar({ corridas, db, id, quien });
+      else {
+        // la cuenta va a las líneas por definir; si no hay ninguna, a la única contrapartida del asiento
+        const sin = a.lineas.map((l, i) => [l, i]).filter(([l]) => !l.cuentaId), contras = a.lineas.map((l, i) => [l, i]).filter(([l]) => /^contrapartida/.test(l.rol || ""));
+        const destino = sin.length ? sin : contras.length === 1 ? contras : [];
+        r = destino.length ? await editar({ corridas, db, id, cuerpo: { cuentas: destino.map(([, i]) => ({ indice: i, codigo: String(codigo).trim() })), cache }, quien })
+          : { error: "No tiene una línea por definir ni una sola contrapartida: cámbielo en su tarjeta." };
+      }
+    } catch (e) { r = { error: e.message }; }
+    resultados.push({ id, compania: a?.compania || null, ok: !r.error, ...(r.error ? { error: r.error } : {}) });
+  }
+  const bien = resultados.filter(x => x.ok).length, mal = resultados.filter(x => !x.ok);
+  db.auditar(quien, `lote:${accion}`, "asiento", null, { ids: lista, bien, mal: mal.length, ...(fecha ? { fecha } : {}), ...(codigo ? { codigo } : {}) });
+  const hecho = { aprobar: "aprobados", rechazar: "rechazados", fecha: "con la fecha cambiada", cuenta: "con la cuenta cambiada", registrar: "creados en Odoo" }[accion];
+  return { ok: !mal.length, bien, mal: mal.length, resultados,
+    mensaje: `${bien} de ${lista.length} ${hecho}.` + (mal.length ? ` ${mal.length} no: ${mal.slice(0, 3).map(x => `#${x.id} ${x.compania || ""} — ${x.error}`).join(" · ")}${mal.length > 3 ? " …" : ""}` : "") };
+}
+
+// Error 46: usar en una línea por definir la cuenta sugerida (la que tienen los demás clientes). Si la compañía ya la
+// tiene en su plan, se pone y listo. Si no, se crea desde aquí mismo con el flujo de «Cambios al plan de cuentas»
+// (queda su registro y su verificación): el clic de la persona la aprueba; ejecutarla en Odoo exige
+// PERMITIR_ESCRITURA_CUENTAS=si — sin ese permiso queda aprobada y esperando, y el asiento sigue por definir.
+export async function usarSugerida({ corridas, db, id, indice, codigo = null, nombre = null, tipoCuenta = null, quien }) {
+  const a = db.asiento(Number(id));
+  if (!a) return { error: "No existe ese asiento.", codigo: 404 };
+  if (a.estado !== "propuesta") return { error: `El asiento ya está ${a.estado}.`, codigo: 409 };
+  const i = Number(indice), l = a.lineas[i];
+  if (!l || (l.cuentaId && !/^contrapartida/.test(l.rol || ""))) return { error: "Esa línea no se puede cambiar aquí.", codigo: 400 };
+  const sug = l.sugerencia || {};
+  const cod = String(codigo || sug.codigo || "").trim(), nom = String(nombre || sug.nombre || "").trim(), tipo = tipoCuenta || sug.tipoCuenta || null;
+  if (!cod) return { error: "Falta el código de la cuenta.", codigo: 400 };
+  let cta = (await cuentasPorCodigo({ corridas, companiaId: a.compania_id, codigos: [cod] })).get(cod), creada = false;
+  if (!cta) {
+    if (!nom || !tipo) return { error: `La cuenta ${cod} no existe en el plan de ${a.compania}; para crearla hacen falta el nombre y el tipo.`, codigo: 400 };
+    let cambio = db.cambios({ estado: "abiertos", limite: 200 }).find(c => c.tipo === "crear" && canon(c.instruccion.codigo) === canon(cod) && c.items.some(x => x.companiaId === a.compania_id && x.incluido));
+    if (!cambio) {
+      const p = await proponerCambio({ corridas, db, propuso: quien, instruccion: { tipo: "crear", codigo: cod, nuevoNombre: nom, tipoCuenta: tipo, companias: [a.compania_id],
+        motivo: `Cuenta para el asiento #${a.id} (${a.referencia || "diferencial cambiario"}): la compañía no la tenía; es la que usan los demás clientes.` } });
+      if (p.error) return { error: p.error, codigo: 400 };
+      cambio = db.cambio(p.cambio.id);
+      const it = cambio.items.find(x => x.companiaId === a.compania_id);
+      if (!it || !it.incluido || !["listo", "revisar"].includes(it.estado)) { db.decidirCambio(cambio.id, "rechazada", quien, "No se puede crear en esa compañía"); return { error: `No se puede crear ${cod} en ${a.compania}: ${it?.motivo || it?.estado || "la compañía no está en el alcance"}.`, codigo: 400 }; }
+    }
+    if (cambio.estado === "propuesta") db.decidirCambio(cambio.id, "aprobada", quien, `Aprobada al usarla en el asiento #${a.id}`);
+    if (!escrituraCuentas(corridas.cfg)) return { pendiente: true, cambioId: cambio.id, asiento: a,
+      mensaje: `La cuenta ${cod} «${nom}» quedó aprobada para crearse en ${a.compania} (Cambios al plan de cuentas, #${cambio.id}). La Oficina todavía no puede crear cuentas en Odoo (PERMITIR_ESCRITURA_CUENTAS): cuando se habilite, ejecútela ahí y vuelva a tocar «Usar esta cuenta». Mientras tanto la línea sigue por definir.` };
+    const ap = await aplicarCambio({ corridas, db, id: cambio.id, quien });
+    if (ap.error || !ap.ok) return { error: ap.error || `No se pudo crear la cuenta en Odoo: ${ap.mensaje}`, codigo: ap.codigo || 502 };
+    cta = (await cuentasPorCodigo({ corridas, companiaId: a.compania_id, codigos: [cod] })).get(cod); creada = true;
+    if (!cta) return { error: `La cuenta ${cod} se creó pero no aparece al releer el plan de ${a.compania}: revísela en Odoo.`, codigo: 502 };
+  }
+  const lineas = a.lineas.map((x, k) => k !== i ? x : { ...x, cuentaId: cta.id, cuenta: `${cta.code} ${cta.name}`, editada: true,
+    fuente: creada ? `creada y elegida por ${quien} (la misma que usan los demás clientes)` : `elegida por ${quien} (la misma que usan los demás clientes)` });
+  db.editarAsiento(a.id, { lineas }, quien);
+  return { asiento: db.asiento(a.id), creada, mensaje: creada ? `Cuenta ${cta.code} «${cta.name}» creada en ${a.compania} y puesta en el asiento.` : `Cuenta ${cta.code} «${cta.name}» puesta en el asiento.` };
+}
+
+// Error 47: el número de cada cuenta junto a su nombre. El código depende de la compañía (Odoo 18): se lee compañía por
+// compañía, una sola vez cada diez minutos por ambiente. Si Odoo no responde, la lista sale igual, sin números.
+const CODIGOS = new WeakMap();                           // corridas → Map compañía → { en, codigos: Map id → código }
+export async function conCodigos({ corridas, lista, minutos = 10 }) {
+  let porCia = CODIGOS.get(corridas);
+  if (!porCia) { porCia = new Map(); CODIGOS.set(corridas, porCia); }
+  const faltan = new Map();
+  for (const a of lista) {
+    const c = porCia.get(a.compania_id), ids = a.lineas.map(l => l.cuentaId).filter(Boolean);
+    const vencido = !c || Date.now() - c.en > minutos * 60000;
+    if (vencido || ids.some(id => !c.codigos.has(id))) faltan.set(a.compania_id, [...new Set([...(faltan.get(a.compania_id) || []), ...ids])]);
+  }
+  if (faltan.size) {
+    let odoo = null;
+    try { odoo = corridas.crearCliente({ meta: { escribe: false } }); } catch { odoo = null; }
+    const pendientes = [...faltan];
+    const leer = async ([cia, ids]) => {
+      const previo = porCia.get(cia), codigos = previo && Date.now() - previo.en <= minutos * 60000 ? previo.codigos : new Map();
+      try {
+        for (const c of await odoo.leer("account.account", "search_read", [[["id", "in", ids]], ["code"]], { context: { allowed_company_ids: [cia] } })) codigos.set(c.id, c.code ? String(c.code) : "");
+        for (const id of ids) if (!codigos.has(id)) codigos.set(id, "");
+        porCia.set(cia, { en: Date.now(), codigos });
+      } catch { /* sin Odoo: sin números esta vez */ }
+    };
+    if (odoo) for (let i = 0; i < pendientes.length; i += 6) await Promise.all(pendientes.slice(i, i + 6).map(leer));
+  }
+  return lista.map(a => {
+    const c = porCia.get(a.compania_id)?.codigos;
+    return c ? { ...a, lineas: a.lineas.map(l => (l.cuentaId && c.get(l.cuentaId) ? { ...l, codigo: c.get(l.cuentaId) } : l)) } : a;
+  });
+}
