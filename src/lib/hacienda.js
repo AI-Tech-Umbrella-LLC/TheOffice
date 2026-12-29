@@ -10,7 +10,10 @@ import { sumarMeses } from "./meses.js";
 export const r2 = x => Math.round((Number(x) || 0) * 100) / 100;
 export const FORMULARIOS = {
   150: { nombre: "IVA (formulario 150)", periodicidad: "mensual", vence: "los primeros 15 días del mes siguiente" },
+  // Renta anual: el formulario depende del tipo de contribuyente (Error 65 del log del 27-dic) — ver formularioRenta().
+  101: { nombre: "Renta de personas físicas (formulario 101)", periodicidad: "anual", vence: "15 de marzo del año siguiente (confirmar en el calendario de Hacienda)" },
   102: { nombre: "Renta de sociedades (formulario 102)", periodicidad: "anual", vence: "15 de marzo del año siguiente (confirmar en el calendario de Hacienda)" },
+  103: { nombre: "Renta de personas públicas (formulario 103)", periodicidad: "anual", vence: "confirmar en el calendario de Hacienda" },
   270: { nombre: "Informativa de compras sin comprobante (270)", periodicidad: "mensual desde 2027 (2026 se puede presentar junta en enero 2027)", vence: "los primeros 25 días del mes siguiente" }
 };
 
@@ -223,10 +226,31 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   return { impuesto: "150", formulario: FORMULARIOS[150].nombre, compania, companiaId, periodo, casillas, totales, extra: { ...extra, proporcionCalculada: propDelMes, creditoPorTarifa: porTarifa, distribucionUsada: dist, fuenteDistribucion: fuenteDist } };
 }
 
-// Renta de sociedades (102), anual, desde los saldos del año por tipo de cuenta de Odoo.
+// Formularios de renta y cuál le toca a cada contribuyente (Error 65). Como en Odoo, sale del tipo de identificación
+// del contribuyente (res.partner.type_vat): 01 cédula física, 03 DIMEX y 04 NITE son personas físicas → 101; 02 cédula
+// jurídica → 102. La persona pública (103) no se distingue por el tipo de identificación: se fija en la ficha del
+// cliente, que manda sobre lo automático. Sin tipo en Odoo se mira el largo de la cédula; si tampoco alcanza, 102 y
+// se avisa para que lo confirme el contador.
+export const RENTA = ["101", "102", "103"];
+export const esRenta = impuesto => RENTA.includes(String(impuesto));
+export function formularioRenta({ tipoVat = null, cedula = null, ficha = null } = {}) {
+  if (RENTA.includes(String(ficha || ""))) return { impuesto: String(ficha), origen: "ficha", motivo: "fijado en la ficha del cliente" };
+  const t = String(tipoVat || "").padStart(2, "0");
+  if (tipoVat && ["01", "03", "04"].includes(t)) return { impuesto: "101", origen: "odoo", motivo: `persona física (${ { "01": "cédula física", "03": "DIMEX", "04": "NITE" }[t] } en Odoo)` };
+  if (tipoVat && t === "02") return { impuesto: "102", origen: "odoo", motivo: "persona jurídica (cédula jurídica en Odoo)" };
+  const d = String(cedula || "").replace(/\D/g, "");
+  if (d.length === 9) return { impuesto: "101", origen: "cedula", motivo: "persona física (cédula de 9 dígitos; sin tipo de identificación en Odoo)" };
+  if (d.length === 10) return { impuesto: "102", origen: "cedula", motivo: "persona jurídica (cédula de 10 dígitos; sin tipo de identificación en Odoo)" };
+  if (d.length === 11 || d.length === 12) return { impuesto: "101", origen: "cedula", motivo: "persona física (DIMEX; sin tipo de identificación en Odoo)" };
+  return { impuesto: "102", origen: "supuesto", motivo: "sin tipo de identificación ni cédula en Odoo: se supone sociedad", dudoso: true };
+}
+
+// Renta anual (101, 102 o 103), desde los saldos del año por tipo de cuenta de Odoo.
 // saldos: [{ tipo (account_type), cuentaId, cuenta, monto }] con monto positivo = ingreso o gasto según su naturaleza.
 // extra: { tarifa (%), pagosParciales, retenciones, noDeducibles: [{cuenta, monto}] }
-export function paquete102({ compania, companiaId, periodo, saldos = [], extra = {} }) {
+export const paquete102 = datos => paqueteRenta({ ...datos, impuesto: "102" });
+export function paqueteRenta({ impuesto = "102", compania, companiaId, periodo, saldos = [], extra = {} }) {
+  const imp102 = String(impuesto) === "102";
   const casillas = [];
   const c = (id, seccion, etiqueta, monto, rastro = [], atributos = {}) => { const m = atributos.porcentaje ? r2(monto) : entero(monto); casillas.push({ id, seccion, etiqueta, monto: m, rastro, ...atributos }); return m; };
   const de = tipos => saldos.filter(s => tipos.includes(s.tipo));
@@ -240,7 +264,13 @@ export function paquete102({ compania, companiaId, periodo, saldos = [], extra =
   const gastos = c("gas", "gastos", "Gastos deducibles", suma(gastosTodos) - suma(noDed), rastro(gastosTodos));
   const nd = c("nd", "gastos", "Gastos no deducibles (se suman a la renta)", suma(noDed), rastro(noDed), { porValidar: true });
   const renta = c("rn", "determinacion", "Renta neta (ingresos − costo − gastos deducibles)", ingresos + otros - costo - gastos, [], { total: true });
-  const tarifa = c("tar", "determinacion", "Tarifa (%)", extra.tarifa ?? 30, [], { porcentaje: true, porValidar: true, nota: "30% general; las PYMES por ingresos brutos tienen tarifas escalonadas: confirmar por compañía." });
+  // La tarifa del 30 % es de sociedades. A una persona física el impuesto se le calcula por tramos de renta neta (la
+  // tabla cambia cada año por decreto) y una persona pública puede no estar sujeta: la Oficina no los supone; hasta que
+  // el contador ponga la tarifa efectiva en Ajustes, el impuesto queda en cero y marcado por validar.
+  const tarifa = c("tar", "determinacion", "Tarifa (%)", extra.tarifa ?? (imp102 ? 30 : 0), [], { porcentaje: true, porValidar: true,
+    nota: imp102 ? "30% general; las PYMES por ingresos brutos tienen tarifas escalonadas: confirmar por compañía."
+      : String(impuesto) === "101" ? "Persona física: el impuesto va por tramos de renta neta (tabla del periodo). Ponga en Ajustes la tarifa efectiva que resulte de la tabla; sin ella el impuesto queda en cero."
+      : "Persona pública: confirme si está sujeta y con qué tarifa, y póngala en Ajustes; sin ella el impuesto queda en cero." });
   const imp = c("imp", "determinacion", "Impuesto sobre la renta", Math.max(0, renta) * tarifa / 100, [], { total: true });
   const pp = c("pp", "determinacion", "Pagos parciales del periodo", extra.pagosParciales || 0, [], { porValidar: true });
   const ret = c("ret", "determinacion", "Retenciones acreditables", extra.retenciones || 0, [], { porValidar: true });
@@ -248,7 +278,7 @@ export function paquete102({ compania, companiaId, periodo, saldos = [], extra =
   c("pagar", "determinacion", "Impuesto a pagar", Math.max(0, det), [], { total: true, resultado: true });
   c("favor", "determinacion", "Saldo a favor", Math.max(0, -det), [], { total: true, resultado: true });
   const totales = { ingresos: r2(ingresos + otros), costo, gastos, noDeducibles: nd, renta, tarifa, impuesto: imp, pagosParciales: pp, retenciones: ret, pagar: Math.max(0, det), favor: Math.max(0, -det) };
-  return { impuesto: "102", formulario: FORMULARIOS[102].nombre, compania, companiaId, periodo, casillas, totales, extra, porValidar: true };
+  return { impuesto: String(impuesto), formulario: FORMULARIOS[impuesto].nombre, compania, companiaId, periodo, casillas, totales, extra, porValidar: true };
 }
 
 // Informativa 270: compras del periodo sin comprobante electrónico, por proveedor.
@@ -364,8 +394,12 @@ export function juezDeReglas(p) {
     else if (!p.totales.ventas && p.totales.soportado > 0) ob("sin-ventas", "alto", `Sin ventas en el periodo y ₡${colones(p.totales.soportado)} de IVA pagado: el portal lo manda entero a gasto para utilidades (crédito 0) salvo que se marque «Aunque no declaro ventas, requiero usar créditos». Decidir antes de cargar; la Oficina lo calculó como crédito.`);
     if (p.totales.favor > 0) ob("favor", "info", `Quedaría un saldo a favor de ₡${colones(p.totales.favor)} para el periodo siguiente (control contra la Cuenta Tributaria).`);
   }
-  if (p.impuesto === "102") {
+  if (esRenta(p.impuesto)) {
     ob("validar", "alto", "Mapeo por validar con el contador: gastos no deducibles, tarifa aplicable, pagos parciales y retenciones.");
+    if (p.impuesto !== "102" && !(Number(p.totales.tarifa) > 0)) ob("tarifa", "alto", p.impuesto === "101"
+      ? "Persona física (formulario 101): el impuesto se calcula por tramos de renta neta y la Oficina no aplica la tabla sola. Ponga la tarifa efectiva en Ajustes; mientras tanto el impuesto está en cero."
+      : "Persona pública (formulario 103): confirme si está sujeta y con qué tarifa y póngala en Ajustes; mientras tanto el impuesto está en cero.");
+    if (p.extra?.formularioDudoso) ob("formulario", "alto", `Formulario de renta supuesto (${p.extra.formularioMotivo}): confirme el tipo de contribuyente en Odoo o fíjelo en la ficha del cliente.`);
     if (p.totales.renta < 0) ob("perdida", "info", `Pérdida del periodo: ₡${colones(-p.totales.renta)}.`);
     if (x.anioSinCerrar) ob("cierre", "alto", "El año anterior no está cerrado en Odoo: los saldos pueden arrastrar resultados del año pasado.");
   }
@@ -402,5 +436,5 @@ export function comparar(p, leido = {}, { tolerancia = 1, toleranciaCredito = 5 
 }
 
 // Periodo por omisión de cada formulario respecto de un mes de referencia (AAAA-MM).
-export const periodoDe = (impuesto, mes) => (impuesto === "102" ? String(sumarMeses(mes, 0)).slice(0, 4) : mes);
+export const periodoDe = (impuesto, mes) => (esRenta(impuesto) ? String(sumarMeses(mes, 0)).slice(0, 4) : mes);
 export const claveDeclaracion = (companiaId, impuesto, periodo) => `${impuesto}|${companiaId}|${periodo}`;

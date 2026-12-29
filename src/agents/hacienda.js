@@ -7,7 +7,7 @@
 // nada: presentar es de una persona (con el plugin que llena el portal, si se quiere).
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, leerCuentas } from "../lib/contable.js";
 import { sumarMeses } from "../lib/meses.js";
-import { clasificarImpuesto, paquete150, paquete102, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete, claseSinIva, distribucionDeFicha } from "../lib/hacienda.js";
+import { clasificarImpuesto, paquete150, paqueteRenta, formularioRenta, RENTA, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete, claseSinIva, distribucionDeFicha } from "../lib/hacienda.js";
 
 export const meta = {
   id: "hacienda", nombre: "HACIENDA", puesto: "Prepara las declaraciones",
@@ -411,7 +411,17 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
   const proveedores = new Map();
   for (let i = 0; i < idsProv.length; i += 500) for (const p of await odoo.leer("res.partner", "search_read", [[["id", "in", idsProv.slice(i, i + 500)]], ["name", "vat"]], { context: { active_test: false } })) proveedores.set(p.id, p);
 
-  // --- 102: acumulado del año por cuenta (resultados), por compañía
+  // --- Renta: qué formulario le toca a cada compañía (Error 65 del log del 27-dic). Como en Odoo: por el tipo de
+  // identificación del contribuyente (res.partner.type_vat del contacto de la compañía); la ficha del cliente manda.
+  const tipoVat = new Map();
+  try {
+    const socios = [...companias.values()].map(c => idDe(c.partner_id)).filter(Boolean);
+    const leidos = socios.length ? await odoo.leer("res.partner", "search_read", [[["id", "in", socios]], ["type_vat"]], { context: { active_test: false } }) : [];
+    const porSocio = new Map(leidos.map(p => [p.id, p.type_vat || null]));
+    for (const c of companias.values()) tipoVat.set(c.id, porSocio.get(idDe(c.partner_id)) || null);
+  } catch (e) { log(`Sin leer el tipo de identificación de las compañías (${e.message}): el formulario de renta sale del largo de la cédula`); }
+
+  // --- Renta (101, 102 o 103): acumulado del año por cuenta (resultados), por compañía
   const anual = await odoo.leer("account.move.line", "read_group",
     [[["parent_state", "=", "posted"], ["date", ">=", `${anio}-01-01`], ["date", "<", `${Number(anio) + 1}-01-01`], ["account_id.account_type", "in", ["income", "income_other", "expense", "expense_direct_cost", "expense_depreciation"]]],
     ["balance:sum"], ["company_id", "account_id"]], { lazy: false });
@@ -496,25 +506,28 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
       k.monto += Number(x.amount_untaxed) || 0; k.documentos++; compras.set(pid, k);
     }
     if (compras.size) { const p270 = paquete270({ compania: nombre, companiaId: cia, periodo: mes, compras: [...compras.values()] }); p270.juez = juezDeReglas(p270); paquetes.push(p270); }
-    // 102 (acumulado del año; completo solo en diciembre)
+    // Renta (acumulado del año; completo solo en diciembre), en el formulario que le toca al contribuyente
     const saldos = anual.filter(x => idDe(x.company_id) === cia).map(x => { const ct = cuentas.get(idDe(x.account_id)); const bal = Number(x.balance) || 0;
       return { tipo: ct?.tipo, cuentaId: idDe(x.account_id), cuenta: ct?.nombre || String(idDe(x.account_id)), monto: /^income/.test(ct?.tipo || "") ? -bal : bal }; });
     if (saldos.length) {
-      const aj2 = ajustesDe(cia, "102", anio);
+      const fr = formularioRenta({ tipoVat: tipoVat.get(cia), cedula: companias.get(cia)?.vat, ficha: fichaDe(cia)?.particularidades?.formularioRenta });
+      // los ajustes que una persona fijó siguen valiendo si el formulario cambió (estaban bajo el formulario anterior)
+      const aj2 = [fr.impuesto, ...RENTA.filter(x => x !== fr.impuesto)].map(imp => ajustesDe(cia, imp, anio)).find(a => Object.keys(a).length) || {};
       const noDed = saldos.filter(s => /^expense/.test(s.tipo || "") && /no deducible/i.test(s.cuenta)).map(s => ({ cuenta: s.cuenta, cuentaId: s.cuentaId, monto: s.monto }));
-      const p102 = paquete102({ compania: nombre, companiaId: cia, periodo: anio, saldos, extra: { tarifa: aj2.tarifa ?? 30, pagosParciales: aj2.pagosParciales ?? 0, retenciones: aj2.retenciones ?? 0, noDeducibles: aj2.noDeducibles ?? noDed, hastaMes: mes, parcial: !mes.endsWith("-12") } });
+      const p102 = paqueteRenta({ impuesto: fr.impuesto, compania: nombre, companiaId: cia, periodo: anio, saldos, extra: { tarifa: aj2.tarifa ?? (fr.impuesto === "102" ? 30 : undefined), formularioMotivo: fr.motivo, formularioOrigen: fr.origen, ...(fr.dudoso ? { formularioDudoso: true } : {}), pagosParciales: aj2.pagosParciales ?? 0, retenciones: aj2.retenciones ?? 0, noDeducibles: aj2.noDeducibles ?? noDed, hastaMes: mes, parcial: !mes.endsWith("-12") } });
       p102.fuentes = saldos; p102.juez = juezDeReglas(p102); paquetes.push(p102);
     }
   }
 
   const de = imp => paquetes.filter(p => p.impuesto === imp);
-  const totales = { periodo: mes, parcial: Boolean(mesPedido || empresaPedida) || undefined, companias: companias.size - companiasExcluidas.length, excluidas: companiasExcluidas.length, declaraciones150: de("150").length, declaraciones270: de("270").length, declaraciones102: de("102").length,
+  const renta = paquetes.filter(p => RENTA.includes(p.impuesto));
+  const totales = { periodo: mes, parcial: Boolean(mesPedido || empresaPedida) || undefined, companias: companias.size - companiasExcluidas.length, excluidas: companiasExcluidas.length, declaraciones150: de("150").length, declaraciones270: de("270").length, declaraciones102: de("102").length, declaraciones101: de("101").length, declaraciones103: de("103").length,
     ivaAPagar: r2(de("150").reduce((t, p) => t + p.totales.pagar, 0)), saldosAFavor: r2(de("150").reduce((t, p) => t + p.totales.favor, 0)),
     rojo: paquetes.filter(p => p.juez.semaforo === "rojo").length, amarillo: paquetes.filter(p => p.juez.semaforo === "amarillo").length, verde: paquetes.filter(p => p.juez.semaforo === "verde").length,
     sinClasificar: sinClasificar.size };
   const alertas = [];
   const sem150 = s => de("150").filter(p => p.juez.semaforo === s).length;
-  if (de("150").length) alertas.push({ nivel: "info", texto: `${de("150").length} declaraciones de IVA de ${mes} preparadas: ₡${colones(totales.ivaAPagar)} a pagar en total; ${sem150("verde")} en verde, ${sem150("amarillo")} en amarillo, ${sem150("rojo")} en rojo${de("270").length || de("102").length ? ` (más ${de("270").length} informativas 270 y ${de("102").length} acumulados de renta)` : ""}. Están en la pestaña Hacienda.`,
+  if (de("150").length) alertas.push({ nivel: "info", texto: `${de("150").length} declaraciones de IVA de ${mes} preparadas: ₡${colones(totales.ivaAPagar)} a pagar en total; ${sem150("verde")} en verde, ${sem150("amarillo")} en amarillo, ${sem150("rojo")} en rojo${de("270").length || renta.length ? ` (más ${de("270").length} informativas 270 y ${renta.length} acumulados de renta: ${RENTA.filter(f => de(f).length).map(f => `${de(f).length} en el ${f}`).join(", ") || "ninguno"})` : ""}. Están en la pestaña Hacienda.`,
     detalle: de("150").filter(p => p.totales.pagar > 0).sort((a, b) => b.totales.pagar - a.totales.pagar).slice(0, 8).map(p => `${p.compania}: ₡${colones(p.totales.pagar)} (${p.juez.semaforo})`) });
   if (sinClasificar.size) alertas.push({ nivel: "alto", texto: `${sinClasificar.size} compañías usan impuestos que no se reconocen como tarifa de IVA: hay que revisarlos antes de declarar.`, detalle: [...sinClasificar.entries()].slice(0, 8).map(([cia, xs]) => `${companias.get(cia)?.name}: ${xs.slice(0, 3).join(", ")}`) });
   const rojos = paquetes.filter(p => p.juez.semaforo === "rojo");

@@ -49,6 +49,15 @@ Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este or
   encabezado de la página y títulos de columna fijos en todas las listas (51); «(MH)» en los botones de Hacienda que
   aprueban, autorizan, rectifican o registran algo ante el Ministerio (57). 183 pruebas.
 
+- **Renta 101, 102 y 103** (`feat/log-27dic-renta-101-103`; Error 65): el acumulado de renta sale en el formulario que le
+  toca al contribuyente, como en Odoo: por el tipo de identificación del contacto de la compañía (cédula física, DIMEX o
+  NITE → 101; cédula jurídica → 102), o lo que diga la ficha del cliente, que manda (la persona pública, 103, se fija ahí).
+  Filtro y descripción con los tres. A la persona física y a la pública no se les aplica el 30 % de sociedades: el
+  impuesto queda en cero y por validar hasta que el contador ponga la tarifa en Ajustes (la tabla por tramos no se
+  supone). Si el formulario de una compañía cambia, la declaración preparada pasa al nuevo con sus ajustes. 184 pruebas.
+  *Por confirmar con Victor: qué es exactamente «persona pública» para el 103 y si hace falta detectarla sola.* El plugin
+  (0.8.0) sigue filtrando 150, 270 y 102 en su herramienta de pendientes: no carga renta en el portal.
+
 ## Estado (22-dic-2026)
 
 - Repo en `AI-Tech-Umbrella-LLC/TheOffice` (transferido el 21-dic; `memogrg/TheOffice` redirige). `main` protegido: PR + check

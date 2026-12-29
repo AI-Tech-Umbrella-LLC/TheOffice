@@ -15,7 +15,7 @@
 // El juez tiene dos capas: las reglas (src/lib/hacienda.js, siempre) y un modelo de lenguaje que lee
 // el paquete y dice en palabras qué le parece raro. El modelo no cambia cifras: solo puede dejar el
 // semáforo igual o ponerlo peor.
-import { paquete150, paquete102, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2, fichaParaPaquete, TARIFAS, tipoDeFactor, tarifaAplicada, distribucionDeVentas, SIN_IVA } from "../lib/hacienda.js";
+import { paquete150, paqueteRenta, esRenta, RENTA, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2, fichaParaPaquete, TARIFAS, tipoDeFactor, tarifaAplicada, distribucionDeVentas, SIN_IVA } from "../lib/hacienda.js";
 import { leerCSV, leerMonto } from "../lib/diferidos.js";
 
 const API = "https://api.anthropic.com/v1/messages";
@@ -34,7 +34,7 @@ export function recalcular({ db, id }) {
     const ficha = fichaParaPaquete(db.fichaIva ? db.fichaIva(d.compania_id) : null);   // la ficha pudo cambiar desde la corrida
     nuevo = paquete150({ compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, agregados: p.fuentes || [], extra: { ...p.extra, ficha, proporcion: aj.proporcion ?? null, saldoAFavorAnterior: aj.saldoAnterior ?? p.extra?.saldoAFavorAnterior ?? 0, fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : p.extra?.fuenteSaldoAnterior } });
   }
-  else if (d.impuesto === "102") nuevo = paquete102({ compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, saldos: p.fuentes || [], extra: { ...p.extra, tarifa: aj.tarifa ?? p.extra?.tarifa ?? 30, pagosParciales: aj.pagosParciales ?? p.extra?.pagosParciales ?? 0, retenciones: aj.retenciones ?? p.extra?.retenciones ?? 0 } });
+  else if (esRenta(d.impuesto)) nuevo = paqueteRenta({ impuesto: d.impuesto, compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, saldos: p.fuentes || [], extra: { ...p.extra, tarifa: aj.tarifa ?? p.extra?.tarifa ?? 30, pagosParciales: aj.pagosParciales ?? p.extra?.pagosParciales ?? 0, retenciones: aj.retenciones ?? p.extra?.retenciones ?? 0 } });
   else return { ok: true, sinCambio: true };
   nuevo.fuentes = p.fuentes;
   const juez = juezDeReglas(nuevo);
@@ -58,7 +58,7 @@ export function ajustar({ db, id, ajustes, quien }) {
 }
 
 // --- El juez de IA. Lee el paquete y las observaciones de las reglas; responde JSON. ---
-const SISTEMA_JUEZ = `Sos el revisor de declaraciones de impuestos de un despacho contable en Costa Rica. Te dan el paquete de una declaración de TRIBU-CR (IVA formulario 150, renta 102 o informativa 270) armado desde la contabilidad en Odoo, con sus casillas, el rastro de cada cifra y lo que ya observó el juez de reglas.
+const SISTEMA_JUEZ = `Sos el revisor de declaraciones de impuestos de un despacho contable en Costa Rica. Te dan el paquete de una declaración de TRIBU-CR (IVA formulario 150, renta 101, 102 o 103 según el tipo de contribuyente, o informativa 270) armado desde la contabilidad en Odoo, con sus casillas, el rastro de cada cifra y lo que ya observó el juez de reglas.
 Tu trabajo es SOLO revisar y marcar. No podés cambiar ninguna cifra ni proponer otra. Buscá: incoherencias entre casillas, proporciones raras entre ventas y compras, una tarifa con base pero sin impuesto (o al revés), meses con cambios bruscos, señales de documentos faltantes, y cualquier cosa que un contador querría ver antes de presentar.
 Respondé ÚNICAMENTE un JSON con esta forma, sin texto alrededor:
 {"semaforo":"verde|amarillo|rojo","resumen":"una o dos frases","observaciones":[{"nivel":"critico|alto|info","texto":"..."}]}
@@ -188,6 +188,13 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
   }
   // Compañía excluida (Victor, 15-dic): compañías de prueba o basura en Odoo, o que la firma no declara. «si» o el
   // motivo en texto la excluye de Hacienda por completo; «no» o vacío la vuelve a incluir.
+  // Formulario de renta del cliente (Error 65): 101 persona física, 102 sociedad, 103 persona pública; vacío = automático
+  // (por el tipo de identificación en Odoo). Rige desde la corrida siguiente de Hacienda.
+  if ("formulario_renta" in d) {
+    const v = String(d.formulario_renta ?? "").trim();
+    if (v && !RENTA.includes(v)) return { error: "formulario_renta: 101 (persona física), 102 (sociedad), 103 (persona pública) o vacío para automático." };
+    limpio.particularidades = { ...partic(), formularioRenta: v || null };
+  }
   if ("excluida" in d) {
     const v = d.excluida, txt = String(v ?? "").trim(), no = v === false || v == null || /^(no|n|false|0)$/i.test(txt) || txt === "";
     limpio.particularidades = { ...partic(), excluida: no ? null : /^(si|sí|s|true|1|x)$/i.test(txt) || v === true ? true : txt.slice(0, 200) };
