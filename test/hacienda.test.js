@@ -965,3 +965,48 @@ test("Corrida parcial de Hacienda: --mes y --empresa recalculan un periodo ya pa
   await assert.rejects(agente.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: {}, log: () => {}, args: ["--mes=2026-13"] }), /AAAA-MM/);
   await assert.rejects(agente.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: {}, log: () => {}, args: ["--empresa=99"] }), /No existe la compañía/);
 });
+
+test("Error 65 (log del 27-dic): el formulario de renta sale del tipo de contribuyente — 101 persona física, 102 sociedad, 103 persona pública por la ficha", async () => {
+  const { formularioRenta, esRenta, FORMULARIOS, periodoDe } = await import("../src/lib/hacienda.js");
+  // como en Odoo: por el tipo de identificación; la ficha manda; sin tipo, por el largo de la cédula
+  assert.equal(formularioRenta({ tipoVat: "01" }).impuesto, "101"); assert.equal(formularioRenta({ tipoVat: "03" }).impuesto, "101"); assert.equal(formularioRenta({ tipoVat: "04" }).impuesto, "101");
+  assert.equal(formularioRenta({ tipoVat: "02" }).impuesto, "102");
+  assert.deepEqual([formularioRenta({ tipoVat: "02", ficha: "103" }).impuesto, formularioRenta({ tipoVat: "02", ficha: "103" }).origen], ["103", "ficha"]);
+  assert.equal(formularioRenta({ cedula: "1-0111-0111" }).impuesto, "101"); assert.equal(formularioRenta({ cedula: "3-101-000001" }).impuesto, "102"); assert.equal(formularioRenta({ cedula: "155800012345" }).impuesto, "101");
+  assert.deepEqual([formularioRenta({}).impuesto, formularioRenta({}).dudoso], ["102", true], "sin datos se supone sociedad y se avisa");
+  assert.match(FORMULARIOS[101].nombre, /personas físicas \(formulario 101\)/); assert.match(FORMULARIOS[103].nombre, /personas públicas \(formulario 103\)/);
+  assert.equal(periodoDe("101", "2026-02"), "2026"); assert.equal(esRenta("103"), true); assert.equal(esRenta("150"), false);
+
+  // el agente: el contacto de la compañía es una cédula física → 101, no 102
+  const datos = instancia();
+  datos["res.company"][0].partner_id = [50, "Ceiba"];
+  datos["res.partner"] = [...(datos["res.partner"] || []), { id: 50, name: "Ceiba", type_vat: "01", vat: "101110111" }];
+  const db = new BaseDeDatos(":memory:"), companias = [{ id: 1, name: "Ceiba" }];
+  const correr = async () => agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  const r = await correr();
+  const p = r.paquetes.find(x => esRenta(x.impuesto));
+  assert.equal(p.impuesto, "101"); assert.equal(p.formulario, FORMULARIOS[101].nombre); assert.match(p.extra.formularioMotivo, /persona física \(cédula física en Odoo\)/);
+  assert.deepEqual([r.totales.declaraciones101, r.totales.declaraciones102, r.totales.declaraciones103], [1, 0, 0]);
+  // a una persona física no se le aplica el 30 % de sociedades: el impuesto queda en cero y por validar hasta que el contador ponga la tarifa
+  assert.deepEqual([p.totales.tarifa, p.totales.impuesto], [0, 0]);
+  assert.ok(p.juez.observaciones.some(o => o.regla === "tarifa" && /por tramos/.test(o.texto)));
+  assert.equal(Object.fromEntries(p.casillas.map(x => [x.id, x.monto])).ing, 1200000, "las cifras son las mismas: cambia el formulario");
+  db.sincronizarDeclaraciones(1, r.paquetes);
+  const d101 = db.declaraciones({ impuesto: "101" })[0];
+  db.correr("UPDATE declaraciones SET ajustes=? WHERE id=?", JSON.stringify({ tarifa: 15 }), d101.id);
+
+  // persona pública: se fija en la ficha; la declaración preparada pasa al 103 con sus ajustes, sin duplicarse
+  assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { formulario_renta: "104" }, quien: "victor", companias }).error, /101 \(persona física\), 102 \(sociedad\), 103 \(persona pública\)/);
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { formulario_renta: "103" }, quien: "victor", companias });
+  assert.equal(db.fichaIva(1).particularidades.formularioRenta, "103");
+  const r2 = await correr();
+  const p2 = r2.paquetes.find(x => esRenta(x.impuesto));
+  assert.deepEqual([p2.impuesto, p2.extra.formularioOrigen, p2.totales.tarifa], ["103", "ficha", 15], "la tarifa que puso el contador sigue valiendo");
+  db.sincronizarDeclaraciones(2, r2.paquetes);
+  const rentas = db.declaraciones({}).filter(d => esRenta(d.impuesto));
+  assert.deepEqual(rentas.map(d => [d.id, d.impuesto, d.clave]), [[d101.id, "103", "103|1|2026"]], "una sola, la misma, en el formulario nuevo");
+  assert.ok(db.auditoria().some(a => a.accion === "cambiar-formulario" && a.detalle.de === "101" && a.detalle.a === "103"));
+  // vacío en la ficha: vuelve a lo automático
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { formulario_renta: "" }, quien: "victor", companias });
+  assert.equal((await correr()).paquetes.find(x => esRenta(x.impuesto)).impuesto, "101");
+});

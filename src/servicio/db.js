@@ -487,7 +487,7 @@ export class BaseDeDatos {
     this.db.exec(`CREATE TABLE IF NOT EXISTS declaraciones (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       clave       TEXT NOT NULL UNIQUE,   -- impuesto|compania|periodo
-      impuesto    TEXT NOT NULL,          -- 150 | 102 | 270
+      impuesto    TEXT NOT NULL,          -- 150 | 270 | renta: 101, 102 o 103
       compania_id INTEGER NOT NULL,
       compania    TEXT,
       periodo     TEXT NOT NULL,          -- AAAA-MM o AAAA
@@ -689,6 +689,14 @@ export class BaseDeDatos {
       for (const p of paquetes) {
         const clave = `${p.impuesto}|${p.companiaId}|${p.periodo}`;
         const { juez, ...paquete } = p;
+        // Renta: si a la compañía ahora le toca otro formulario (101, 102 o 103; Error 65 del log del 27-dic), la que
+        // estaba preparada en el anterior pasa al nuevo con sus ajustes, en vez de quedar las dos. Lo ya cargado,
+        // aprobado o presentado no se toca.
+        if (["101", "102", "103"].includes(String(p.impuesto)) && !this.uno("SELECT id FROM declaraciones WHERE clave=?", clave)) {
+          const otra = this.uno("SELECT id, impuesto FROM declaraciones WHERE compania_id=? AND periodo=? AND impuesto IN ('101','102','103') AND impuesto!=? AND estado IN ('preparada','revisada','rechazada') ORDER BY id DESC",
+            p.companiaId, p.periodo, String(p.impuesto));
+          if (otra) { this.correr("UPDATE declaraciones SET clave=?, impuesto=? WHERE id=?", clave, String(p.impuesto), otra.id); this.auditar("agente:hacienda", "cambiar-formulario", "declaracion", otra.id, { de: otra.impuesto, a: String(p.impuesto) }); }
+        }
         const v = this.uno("SELECT id, estado, paquete FROM declaraciones WHERE clave=?", clave);
         if (v && (JSON.parse(v.paquete).extra || {}).fuente === "resumen") continue;   // la subió una persona (carril alterno): Odoo no la pisa
         if (!v) {
