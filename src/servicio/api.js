@@ -60,6 +60,8 @@ export function crearApi(opciones) {
     ahora: new Date().toISOString(),
     usuario: ctx.usuario ? { id: ctx.usuario.id, correo: ctx.usuario.correo, nombre: ctx.usuario.nombre, rol: ctx.usuario.rol, administrador: Boolean(ctx.usuario.administrador), claveTemporal: Boolean(ctx.usuario.clave_temporal), ambientes: directorio.ambientesDe(ctx.usuario, inquilinos().map(i => i.id)) } : { rol: "contable", porToken: true },
     inquilino: marcaDe(ctx.inquilino), prefijo: ctx.prefijo || "", inquilinos: inquilinos().length,
+    // personas que pidieron contraseña desde «¿Olvidó su contraseña?» y esperan a un administrador o contable de este ambiente
+    solicitudesClave: directorio.solicitudesClave().filter(x => x.administrador ? (!ctx.usuario || ctx.usuario.administrador) : Boolean(directorio.rolEn(directorio.cuenta(x.cuenta_id), ctx.inquilino.id))).length,
     odoo: ctx.cfg.ODOO_SIMULADO ? { simulado: ctx.cfg.ODOO_SIMULADO } : { url: ctx.cfg.ODOO_URL, db: ctx.cfg.ODOO_DB },
     escrituraPermitida: String(ctx.cfg.PERMITIR_ESCRITURA || "").toLowerCase() === "si",
     acceso: { remota: ctx.remota === true, token: Boolean(ctx.cfg.SERVICIO_TOKEN), sesion: Boolean(ctx.usuario) },
@@ -118,8 +120,17 @@ export function crearApi(opciones) {
   });
 
   // --- casos (lo que Recepción encontró, por receptor y compañía)
-  ruta("GET", "/api/casos", (q, p, c, quien, ctx) => ctx.db.casos({ receptor: esReceptor(ctx) ? buzon(ctx) : (q.receptor || null), companiaId: q.compania ? Number(q.compania) : null,
-    frente: q.frente || null, seguimiento: q.seguimiento || "abierto", limite: Number(q.limite || 500) }), AMBOS);
+  // Un receptor ve solo su buzón (exacto). El filtro «Receptor» de un contable busca por aproximación: cualquier parte
+  // del correo, del nombre de la compañía o del nombre de la persona dueña de ese correo (Error 42, log del 24-dic).
+  ruta("GET", "/api/casos", (q, p, c, quien, ctx) => {
+    const base = { companiaId: q.compania ? Number(q.compania) : null, frente: q.frente || null, seguimiento: q.seguimiento || "abierto", limite: Number(q.limite || 500) };
+    if (esReceptor(ctx)) return ctx.db.casos({ ...base, receptor: buzon(ctx) });
+    const texto = String(q.receptor || "").trim();
+    if (!texto) return ctx.db.casos(base);
+    const eq = dominiosEquivalentes(ctx.cfg.RECEPTORES_DOMINIOS);
+    const receptoresExtra = directorio.correosPorNombre(texto).map(x => canonizarCorreo(x, eq));
+    return ctx.db.casos({ ...base, buscar: texto, receptoresExtra });
+  }, AMBOS);
   const casoPropio = (ctx, id) => !esReceptor(ctx) || ctx.db.casos({ receptor: buzon(ctx), seguimiento: "todos", limite: 10000 }).some(c => c.id === id);
   ruta("POST", "/api/casos/:id/resolver", (q, p, cuerpo, quien, ctx) => casoPropio(ctx, Number(p.id)) ? ({ ok: ctx.db.resolverCaso(Number(p.id), quien, cuerpo.nota || null) }) : error(403, "Ese caso no es suyo."), AMBOS);
   ruta("POST", "/api/casos/:id/reabrir", (q, p, cuerpo, quien, ctx) => casoPropio(ctx, Number(p.id)) ? ({ ok: ctx.db.reabrirCaso(Number(p.id), quien) }) : error(403, "Ese caso no es suyo."), AMBOS);
@@ -701,8 +712,13 @@ export function crearApi(opciones) {
   const cfgCorreo = ctx => (ctx && ctx.cfg.SMTP_HOST && ctx.cfg.SMTP_USER && ctx.cfg.SMTP_PASS) ? ctx.cfg : (contextos.find(c => c.cfg.SMTP_HOST && c.cfg.SMTP_USER && c.cfg.SMTP_PASS) || {}).cfg || null;
   async function recuperarContrasena({ correo, base, ctx, ip }) {
     const cfg = cfgCorreo(ctx);
-    if (!cfg) return error(503, "El envío de correo no está configurado en esta Oficina: pídale una contraseña temporal a su contador.");
     const u = directorio.cuentaPorCorreo(correo);
+    // Sin correo configurado no se puede mandar el enlace: la solicitud queda para un administrador (la ve en Usuarios)
+    // y la respuesta es la misma exista o no la cuenta (Error 40 del log del 24-dic: antes solo decía «no está configurado»).
+    if (!cfg) {
+      if (u && u.activo) directorio.solicitarClave(u.id, { ip });
+      return { ok: true, sinCorreo: true, mensaje: "Esta Oficina todavía no envía correos. Si su correo está registrado, la solicitud quedó para un administrador: le dará una contraseña temporal para entrar." };
+    }
     if (u && u.activo) {
       const token = randomBytes(24).toString("base64url");
       let vence; try { vence = directorio.crearRestablecimiento(u.id, hash(token), { minutos: 30, ip }); } catch { vence = null; }
@@ -784,7 +800,7 @@ export function crearApi(opciones) {
       directorio.cerrarSesionesDe(u.id, { excepto: hash(cookie(req, nombreSesion)) });
       return responder(res, 200, { ok: true });
     }
-    if (!u) return responder(res, 401, { error: "Hace falta entrar.", entrar: true, inquilino: marcaFirma(), prefijo: "", smtp: false, conClaves: directorio.hayContableConClave(), firma: true });
+    if (!u) return responder(res, 401, { error: "Hace falta entrar.", entrar: true, inquilino: marcaFirma(), prefijo: "", smtp: Boolean(cfgCorreo(null)), conClaves: directorio.hayContableConClave(), firma: true });
     if (pathname === "/api/estado" || pathname === "/api/firma") return responder(res, 200, { firma: marcaFirma(), inquilino: marcaFirma(), prefijo: "", usuario: vista(u), ambientes: ambientesDe(u), inquilinos: todos.length, ahora: new Date().toISOString() });
     return responder(res, 404, { error: "En la entrada de la firma solo se entra y se elige el ambiente: /t/<id>/api/… para lo demás.", firma: true });
   }

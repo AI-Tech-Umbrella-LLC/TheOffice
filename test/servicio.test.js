@@ -235,6 +235,16 @@ test("API: estado, correr, casos, propuestas, correos, token", async () => {
     assert.equal(r1.resumen.nuevos, 12);
     const casos = await get("/api/casos?receptor=contabilidad%40ceiba.cr&frente=adentro");
     assert.equal(casos.length, 5);
+    // Error 42 (log del 24-dic): el filtro «Receptor» busca por aproximación — cualquier parte del correo o del nombre
+    // de la compañía, en cualquier orden, sin importar mayúsculas ni tildes. Antes exigía el correo exacto y no hallaba nada.
+    const todos = await get("/api/casos?frente=adentro");
+    const deCeiba = todos.filter(c => c.receptor === "contabilidad@ceiba.cr");
+    assert.equal((await get("/api/casos?receptor=CEIBA&frente=adentro")).length, deCeiba.length);
+    assert.equal((await get("/api/casos?receptor=ceiba%20CONTABILIDAD&frente=adentro")).length, deCeiba.length);
+    const cia = todos.find(c => c.compania).compania, trozo = cia.split(" ")[0].toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const porCia = await get("/api/casos?frente=adentro&receptor=" + encodeURIComponent(trozo));
+    assert.ok(porCia.length >= 1 && porCia.some(c => c.compania === cia), "también por una parte del nombre de la compañía");
+    assert.equal((await get("/api/casos?receptor=nadie-con-ese-nombre")).length, 0);
     assert.deepEqual(await (await post(`/api/casos/${casos[0].id}/resolver`, { nota: "ok" })).json(), { ok: true });
     assert.equal((await get("/api/casos?seguimiento=resuelto")).length, 1);
 

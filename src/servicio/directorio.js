@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { hashClave, compararClave, HASH_SENUELO, generarClave, hashToken } from "./db.js";
+import { hashClave, compararClave, HASH_SENUELO, generarClave, hashToken, sinTildes } from "./db.js";
 
 const ESQUEMA = `
 CREATE TABLE IF NOT EXISTS cuentas (
@@ -59,6 +59,13 @@ CREATE TABLE IF NOT EXISTS restablecimientos (
   usado_en   TEXT,
   creado_en  TEXT NOT NULL,
   ip         TEXT
+);
+CREATE TABLE IF NOT EXISTS solicitudes_clave (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  cuenta_id   INTEGER NOT NULL REFERENCES cuentas(id),
+  creado_en   TEXT NOT NULL,
+  atendida_en TEXT,
+  ip          TEXT
 );
 CREATE TABLE IF NOT EXISTS tokens_api (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,11 +186,18 @@ export class Directorio {
   usuariosDe(inquilino) {
     const i = String(inquilino || "").toLowerCase();
     const filas = this.#todos(`SELECT c.id, c.correo, c.nombre, c.administrador, c.activo, c.creado_en, c.creado_por, c.ultimo_acceso, (c.clave_hash IS NOT NULL) AS con_clave, c.clave_temporal, c.clave_cambiada_en,
+      (SELECT MIN(s.creado_en) FROM solicitudes_clave s WHERE s.cuenta_id=c.id AND s.atendida_en IS NULL) AS pidio_clave,
       COALESCE(m.rol, CASE WHEN c.administrador=1 THEN 'contable' END) AS rol FROM cuentas c LEFT JOIN membresias m ON m.cuenta_id=c.id AND m.inquilino=? WHERE c.administrador=1 OR m.rol IS NOT NULL ORDER BY c.administrador DESC, rol, c.correo`, i);
     return filas.map(f => ({ ...f, administrador: Boolean(f.administrador), ambientes: this.membresias(f.id) }));
   }
   todasLasCuentas() {
-    return this.#todos("SELECT id, correo, nombre, administrador, activo, creado_en, creado_por, ultimo_acceso, (clave_hash IS NOT NULL) AS con_clave, clave_temporal FROM cuentas ORDER BY administrador DESC, correo").map(f => ({ ...f, administrador: Boolean(f.administrador), ambientes: this.membresias(f.id) }));
+    return this.#todos("SELECT id, correo, nombre, administrador, activo, creado_en, creado_por, ultimo_acceso, (clave_hash IS NOT NULL) AS con_clave, clave_temporal, (SELECT MIN(s.creado_en) FROM solicitudes_clave s WHERE s.cuenta_id=cuentas.id AND s.atendida_en IS NULL) AS pidio_clave FROM cuentas ORDER BY administrador DESC, correo").map(f => ({ ...f, administrador: Boolean(f.administrador), ambientes: this.membresias(f.id) }));
+  }
+  // Correos de las cuentas cuyo nombre contiene el texto (todas las palabras, sin tildes ni mayúsculas).
+  correosPorNombre(texto) {
+    const palabras = sinTildes(texto).trim().split(/\s+/).filter(Boolean);
+    if (!palabras.length) return [];
+    return this.#todos("SELECT correo, nombre FROM cuentas WHERE activo=1 AND nombre IS NOT NULL").filter(c => palabras.every(w => sinTildes(c.nombre).includes(w))).map(c => c.correo);
   }
   // Todas las cuentas con poder de contable en algún lado (para abrirles un ambiente nuevo).
   contablesYAdministradores() {
@@ -196,6 +210,7 @@ export class Directorio {
     if (c.length < 10) throw new Error("La contraseña debe tener al menos 10 caracteres.");
     if (c.length > 200) throw new Error("Contraseña demasiado larga.");
     this.#correr("UPDATE cuentas SET clave_hash=?, clave_temporal=?, clave_cambiada_en=? WHERE id=?", hashClave(c), temporal ? 1 : 0, this.#ahora(), id);
+    this.#correr("UPDATE solicitudes_clave SET atendida_en=? WHERE cuenta_id=? AND atendida_en IS NULL", this.#ahora(), id);   // quien pidió contraseña ya la tiene
     if (!temporal) this.auditar(quien, "cambiar-clave", "cuenta", id);
     else { this.#correr("DELETE FROM sesiones WHERE cuenta_id=?", id); this.auditar(quien, "clave-temporal", "cuenta", id); }
   }
@@ -263,6 +278,21 @@ export class Directorio {
     this.#correr("INSERT INTO restablecimientos (cuenta_id, token_hash, vence, creado_en, ip) VALUES (?,?,?,?,?)", cuentaId, tokenHash, vence, this.#ahora(), ip);
     this.auditar(u.correo, "pedir-restablecer", "cuenta", cuentaId, { vence, ip });
     return vence;
+  }
+  // Sin correo configurado (Error 40 del log del 24-dic): «¿Olvidó su contraseña?» deja la solicitud para un
+  // administrador, que la ve en Usuarios y le da una contraseña temporal. Una abierta por cuenta; máximo 3 por hora.
+  solicitarClave(cuentaId, { ip = null } = {}) {
+    const u = this.cuenta(cuentaId);
+    if (!u || !u.activo) return false;
+    if (this.#uno("SELECT id FROM solicitudes_clave WHERE cuenta_id=? AND atendida_en IS NULL", cuentaId)) return false;
+    const hace1h = new Date(Date.now() - 3600e3).toISOString();
+    if (this.#uno("SELECT COUNT(*) n FROM solicitudes_clave WHERE cuenta_id=? AND creado_en>?", cuentaId, hace1h).n >= 3) return false;
+    this.#correr("INSERT INTO solicitudes_clave (cuenta_id, creado_en, ip) VALUES (?,?,?)", cuentaId, this.#ahora(), ip);
+    this.auditar(u.correo, "pedir-clave-al-administrador", "cuenta", cuentaId, { ip });
+    return true;
+  }
+  solicitudesClave() {
+    return this.#todos("SELECT s.id, s.cuenta_id, s.creado_en, c.correo, c.nombre, c.administrador FROM solicitudes_clave s JOIN cuentas c ON c.id=s.cuenta_id WHERE s.atendida_en IS NULL AND c.activo=1 ORDER BY s.creado_en");
   }
   // ¿El enlace sirve? (para mostrar el formulario sin gastarlo)
   restablecimientoVigente(tokenHash) {

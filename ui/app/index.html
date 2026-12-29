@@ -171,6 +171,21 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
   #vivo{position:static;max-width:none}
   td,th{padding-right:8px}
 }
+/* buscador en listas largas y botón de limpiar (Errores 41 y 43); ver/ocultar contraseña (Error 39) */
+.bq{position:relative;display:inline-flex;align-items:center;min-width:250px;max-width:100%;vertical-align:middle}
+.bq>input{width:100%;padding-right:30px}
+.bq>.x{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:26px;height:26px;border:0;border-radius:4px;background:transparent;color:var(--tinta3);font:700 16px/1 var(--m);cursor:pointer}
+.bq>.x:hover{background:var(--fondo);color:var(--tinta)}
+.bq>.x[hidden]{display:none}
+.bq>ul{position:absolute;top:100%;left:0;min-width:100%;width:max-content;max-width:min(520px,90vw);max-height:300px;overflow:auto;margin:3px 0 0;padding:4px;list-style:none;background:var(--panel);border:1px solid var(--borde2);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.18);z-index:30}
+.bq>ul[hidden]{display:none}
+.bq li{padding:7px 9px;border-radius:4px;font-size:13.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bq li[aria-selected="true"]{background:var(--ok-f);background:color-mix(in srgb,var(--sello) 14%,var(--panel));color:var(--tinta)}
+.bq li.nada{color:var(--tinta3);cursor:default}
+.bqm{display:inline-flex;flex-direction:column;gap:4px;vertical-align:middle}
+.bqm>input{min-height:32px}
+button.ojo{flex:none;min-height:36px;padding:0 10px;border:1px solid var(--borde2);border-radius:6px;background:var(--panel);color:var(--tinta2);font:600 12.5px var(--m);cursor:pointer}
+button.ojo:hover{color:var(--tinta);border-color:var(--sello)}
 </style>
 </head>
 <body>
@@ -202,7 +217,7 @@ iframe.escena{display:block;width:100%;height:260px;border:0;border-radius:4px;b
     <button data-v="corridas">Corridas</button>
     <button data-v="autonomia">Autonomía</button>
     <button data-v="auditoria">Auditoría</button>
-    <button data-v="usuarios">Usuarios</button>
+    <button data-v="usuarios">Usuarios<span class="cu fuerte" id="nUsu" title="Personas que pidieron contraseña"></span></button>
     <button data-v="ambientes">Ambientes</button>
   </nav>
 </aside>
@@ -275,7 +290,7 @@ function pedirEntrada(m, smtp, conClaves){
     '<div class="fila"><button class="b" type="submit">Entrar</button></div><div class="sub" id="cMsg"></div></form>'+
     '<div class="sub" style="margin:14px 0 6px">¿Sin contraseña? Pídasela a su contador: la crea en la pestaña Usuarios y se cambia al entrar.</div>'+
     '<details id="olvide" style="margin:6px 0 2px"><summary class="sub" style="cursor:pointer">¿Olvidó su contraseña?</summary>'+
-    '<form id="recuperar" style="margin-top:8px"><div class="sub" style="margin-bottom:6px">Le mandamos a su correo un enlace de 30 minutos para elegir una contraseña nueva.</div><div class="fila"><input class="f" id="rCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required><button class="b gh" type="submit">Enviarme el enlace</button></div><div class="sub" id="rMsg"></div></form></details>'+
+    '<form id="recuperar" style="margin-top:8px"><div class="sub" style="margin-bottom:6px">'+(smtp?'Le mandamos a su correo un enlace de 30 minutos para elegir una contraseña nueva.':'Esta Oficina todavía no envía correos. Deje su correo: la solicitud le llega a un administrador, que le da una contraseña temporal para entrar (la cambia al entrar).')+'</div><div class="fila"><input class="f" id="rCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required><button class="b gh" type="submit">'+(smtp?'Enviarme el enlace':'Pedir contraseña al administrador')+'</button></div><div class="sub" id="rMsg"></div></form></details>'+
     (conClaves!==false?'':'<div class="sub" style="margin-top:18px"><b>Primera vez.</b> Esta Oficina todavía no tiene contables con contraseña: cree el primero con el token del servicio (está en las variables del servicio). Los demás usuarios se crean después en la pestaña Usuarios; el token no se vuelve a pedir.</div>'+
       '<form id="primero" style="margin-top:8px"><div class="fila"><input class="f" id="fCorreo" type="email" placeholder="su correo" style="flex:1" autocomplete="username" required></div>'+
       '<div class="fila"><input class="f" id="fNombre" placeholder="su nombre" style="flex:1" required></div>'+
@@ -345,8 +360,8 @@ V.tablero = function(){
   h += '<div class="tiles c4">'+
     tile("Correos en buzón", t.total, t.companias!=null?("de "+n(t.companias)+" compañías"):(rec?"":"sin lectura todavía"))+
     tile("Tasa de registro", t.pctOk!=null?String(t.pctOk).replace(".",",")+" %":null, "ya son factura")+
-    tile("Reclamar afuera", ab["afuera|abierto"]||0, "tiquetes y rechazados")+
-    tile("Revisar adentro", ab["adentro|abierto"]||0, "errores y duplicados")+
+    tile("Reclamar al proveedor", ab["afuera|abierto"]||0, "tiquetes y rechazados")+
+    tile("Revisar en la oficina", ab["adentro|abierto"]||0, "errores y duplicados")+
     '</div>';
   // Lo que espera a una persona: una fila por cola, con a dónde ir.
   var pend = [
@@ -369,10 +384,10 @@ V.tablero = function(){
     h += '<section><h2>Alertas de la última lectura del buzón</h2>'+rec.alertas.map(alerta).join("")+'</section>';
   }
   var pc = e.casos.porCompania||[], pr = e.casos.porReceptor||[];
-  h += '<section><h2>Compañías con casos abiertos</h2>'+(pc.length?tabla(["Compañía",{t:"Reclamar afuera",n:1},{t:"Revisar adentro",n:1},{t:"Total",n:1},""],
+  h += '<section><h2>Compañías con casos abiertos</h2>'+(pc.length?tabla(["Compañía",{t:"Reclamar al proveedor",n:1},{t:"Revisar en la oficina",n:1},{t:"Total",n:1},""],
       pc.slice(0,30).map(function(c){ return ['<b>'+esc(c.compania||"(sin compañía)")+'</b>', n(c.afuera), n(c.adentro), "<b>"+n(c.total)+"</b>",
         '<a href="#" data-ver-cia="'+c.compania_id+'">Ver casos</a>']; })):'<div class="sub">Sin casos abiertos. Pulse «Actualizar el buzón».</div>')+'</section>';
-  h += '<section><h2>Receptores con casos abiertos</h2>'+(pr.length?tabla(["Receptor",{t:"Reclamar afuera",n:1},{t:"Revisar adentro",n:1},{t:"Total",n:1},""],
+  h += '<section><h2>Receptores con casos abiertos</h2>'+(pr.length?tabla(["Receptor",{t:"Reclamar al proveedor",n:1},{t:"Revisar en la oficina",n:1},{t:"Total",n:1},""],
       pr.slice(0,30).map(function(r){ return ['<span class="mono">'+esc(r.receptor)+'</span>', n(r.afuera), n(r.adentro), "<b>"+n(r.total)+"</b>",
         '<a href="#" data-ver-rec="'+esc(r.receptor)+'">Ver casos</a>']; })):'<div class="sub">—</div>')+'</section>';
   // Los demás agentes, a mano. Cerrado por omisión: corren solos con el calendario.
@@ -541,6 +556,7 @@ function contadores(receptor){
   $("#nCasos").textContent = casos ? n(casos) : "";
   $("#nAprob").textContent = ap ? n(ap) : "";
   $("#nCorreos").textContent = p.correos ? n(p.correos) : "";
+  var nu=$("#nUsu"); if(nu) nu.textContent = (!receptor && e.solicitudesClave) ? n(e.solicitudesClave) : "";
 }
 V.director = function(){
   var d = S.estado.director || {};
@@ -575,10 +591,10 @@ function cargarDirector(retomar){
 }
 V.tableroReceptor = function(){
   var e=S.estado, c=e.casos;
-  return '<div class="tiles">'+tile("Por reclamar al establecimiento", c.afuera, "tiquetes y rechazados: pida la factura real")+tile("Por revisar adentro", c.adentro, "duplicados, errores, cédulas")+
+  return '<div class="tiles">'+tile("Por reclamar al proveedor", c.afuera, "tiquetes y rechazados: pida la factura real")+tile("Por revisar en la oficina", c.adentro, "duplicados, errores, cédulas")+
     tile("Resueltos", c.resueltos, "marcados por usted")+tile("Avisos recibidos", e.correos, "correos de la oficina para usted")+'</div>'+
     '<section><h2>Hola, '+esc(e.usuario.nombre||e.usuario.correo)+'</h2><div class="sub">Última lectura del buzón: '+fecha(e.ultimaRecepcion)+'. Lo que ve aquí es solo lo que llega a <b>'+esc(e.usuario.correo)+'</b>. Cuando resuelva algo (pidió la factura, el proveedor reemitió, era un reenvío), márquelo como resuelto en Casos.</div></section>'+
-    '<section><h2>Sus compañías</h2>'+(c.porCompania.length?tabla(["Compañía",{t:"Afuera",n:1},{t:"Adentro",n:1},""],c.porCompania.map(function(x){ return [esc(x.compania||"—"), n(x.afuera), n(x.adentro), '<a href="#" data-ver-cia="'+x.compania_id+'">ver casos</a>']; })):'<div class="sub">Nada abierto. 🙂</div>')+'</section>';
+    '<section><h2>Sus compañías</h2>'+(c.porCompania.length?tabla(["Compañía",{t:"Reclamar al proveedor",n:1},{t:"Revisar en la oficina",n:1},""],c.porCompania.map(function(x){ return [esc(x.compania||"—"), n(x.afuera), n(x.adentro), '<a href="#" data-ver-cia="'+x.compania_id+'">ver casos</a>']; })):'<div class="sub">Nada abierto. 🙂</div>')+'</section>';
 };
 V.usuarios = function(){
   return '<section><h2>Usuarios</h2><div class="aviso">Cada persona entra con su <b>correo y contraseña</b>. Al agregarla, la Oficina genera una contraseña temporal que se muestra una sola vez: désela por un canal seguro; la persona la cambia al entrar. «Nueva contraseña» genera otra temporal y cierra sus sesiones. '+
@@ -595,6 +611,7 @@ function pintarUsuarios(lista){
   var cab=["Correo","Nombre","Rol aquí","Ambientes","Acceso","Último acceso",""];
   el.innerHTML = lista.length ? tabla(cab, lista.map(function(u){
     var acceso = !u.con_clave ? '<span class="est neutro">solo enlace</span>' : u.clave_temporal ? '<span class="est alto">temporal, sin cambiar</span>' : '<span class="est ok">contraseña</span>';
+    if (u.pidio_clave) acceso += ' <span class="est critico" title="La pidió desde «¿Olvidó su contraseña?» el '+esc(fecha(u.pidio_clave))+'. Dele una con «Nueva contraseña».">pidió contraseña</span>';
     var amb = u.administrador ? '<span class="est ok" title="Administrador: entra a todos los ambientes">todos (administrador)</span>' :
       (admin && ambientes.length ? ambientes.map(function(a){ var m=(u.ambientes||[]).find(function(x){ return x.inquilino===a.id; }); return '<label style="display:inline-flex;align-items:center;gap:3px;margin-right:8px;white-space:nowrap"><input type="checkbox" data-acceso="'+u.id+'" data-amb="'+esc(a.id)+'"'+(m?' checked':'')+'> '+esc(a.nombre)+(m&&m.rol==="receptor"?' <span class="sub">(receptor)</span>':'')+'</label>'; }).join("")
         : (u.ambientes||[]).map(function(m){ return esc(m.inquilino)+(m.rol==="receptor"?" (receptor)":""); }).join(", ")||"—");
@@ -649,7 +666,7 @@ function pintarAmbientes(j){
 function datosAmbiente(){ return { id:$("#amId").value.trim(), nombre:$("#amNombre").value.trim(), odooUrl:$("#amUrl").value.trim(), odooDb:$("#amDb").value.trim(), odooUser:$("#amUser").value.trim(), odooPassword:$("#amPass").value, color:$("#amColor").value }; }
 /* ---------- Hallazgos: fase 3A (solo lectura) ---------- */
 var HALLAZGOS = [
-  { id:"diagnostico", titulo:"Diagnóstico — por qué fallan los correos", ayuda:"Reconoce la causa en el texto del error y dice qué hacer y quién. Lo que es configuración se arregla adentro; lo que es del emisor va en el reclamo de Victor." },
+  { id:"diagnostico", titulo:"Diagnóstico — por qué fallan los correos", ayuda:"Reconoce la causa en el texto del error y dice qué hacer y quién. Lo que es configuración se arregla en la oficina; lo que es del emisor va en el reclamo de Victor." },
   { id:"recurrentes", titulo:"Recurrentes — lo que llega todos los meses", ayuda:"Proveedores que facturan cada mes a una compañía. Avisa si faltó la factura del último mes cerrado o si el monto se salió de lo normal." },
   { id:"bancos", titulo:"Bancos — conciliaciones bancarias", ayuda:"Hasta qué mes está conciliada cada cuenta de banco (módulo de TecnoDEM), qué quedó en borrador y qué cuentas con movimiento nunca se concilian." },
   { id:"cierre", titulo:"Cierre — cuentas puente e IVA del mes", ayuda:"Salarios, CCSS, IVA, retenciones y transitorias que no quedaron liquidados (lo más viejo que el plazo), y el IVA del mes por compañía: débito, crédito, neto, IVA en cuentas equivocadas y facturas en borrador." },
@@ -808,13 +825,14 @@ function estadoHtml(c, mes){
 V.casos = function(){
   var f = S.filtros;
   var h = '<section><h2>Casos — uno por documento y receptor</h2><div class="fila">'+
-    (S.estado.usuario&&S.estado.usuario.rol==="receptor"?'<input type="hidden" id="fRec" value="">':'<input class="f" id="fRec" placeholder="receptor" value="'+esc(f.receptor)+'">')+
+    (S.estado.usuario&&S.estado.usuario.rol==="receptor"?'<input type="hidden" id="fRec" value="">':'<span class="bq"><input class="f" id="fRec" placeholder="receptor: nombre o correo" title="Cualquier parte del nombre, del correo o de la compañía" aria-label="Receptor: cualquier parte del nombre, del correo o de la compañía" value="'+esc(f.receptor)+'"><button type="button" class="x" id="fRecX" aria-label="Limpiar el filtro de receptor" title="Limpiar"'+(f.receptor?'':' hidden')+'>×</button></span>')+
     '<select id="fCia"><option value="">todas las compañías</option>'+S.companias.map(function(c){return '<option value="'+c.id+'"'+(String(c.id)===String(f.compania)?" selected":"")+'>'+esc(c.name)+'</option>';}).join("")+'</select>'+
-    '<select id="fFrente"><option value="">afuera y adentro</option><option value="afuera"'+(f.frente==="afuera"?" selected":"")+'>afuera (reclamar al establecimiento)</option><option value="adentro"'+(f.frente==="adentro"?" selected":"")+'>adentro (revisar aquí)</option></select>'+
+    '<select id="fFrente"><option value="">reclamar al proveedor y revisar en la oficina</option><option value="afuera"'+(f.frente==="afuera"?" selected":"")+'>Reclamar al proveedor</option><option value="adentro"'+(f.frente==="adentro"?" selected":"")+'>Revisar en la oficina</option></select>'+
     '<select id="fSeg"><option value="abierto"'+(f.seguimiento==="abierto"?" selected":"")+'>abiertos</option><option value="resuelto"'+(f.seguimiento==="resuelto"?" selected":"")+'>resueltos</option><option value="cerrado"'+(f.seguimiento==="cerrado"?" selected":"")+'>cerrados (dejaron de aparecer)</option><option value="todos"'+(f.seguimiento==="todos"?" selected":"")+'>todos</option></select>'+
     '<button class="b gh" id="fIr">Filtrar</button></div><div id="casosTabla">Cargando…</div></section>';
   return h;
 };
+var QUE_PASO = { isticket:"Es un tiquete electrónico, no se puede registrar en la contabilidad" };   // Error 45: lo que ve quien no conoce el buzón
 var ESTADOS_BUZON = { isticket:"Tiquete", rejected:"Rechazado", vatiderror:"Cédula inválida", duplicate:"Duplicado", error:"Error", process:"En cola", done:"Registrada" };
 function pintarCasos(lista){
   var el = $("#casosTabla"); if(!el) return;
@@ -823,7 +841,7 @@ function pintarCasos(lista){
     return ['<div><b class="mono">'+esc(c.consecutivo||c.asunto||"—")+'</b><div class="sub">'+esc(c.tipo||"")+(c.fecha_documento?" · "+esc(c.fecha_documento):"")+(c.veces>1?" · llegó "+c.veces+" veces":"")+'</div></div>',
       '<div>'+esc(c.compania||"")+'<div class="sub mono">'+esc(c.receptor)+'</div></div>',
       '<div>'+esc(c.establecimiento||c.cedula_emisor||"—")+(c.identificado_por&&c.identificado_por!=="clave"?'<div class="sub">'+esc(c.identificado_por)+'</div>':"")+'</div>',
-      '<span class="est '+(c.frente==="afuera"?"alto":"critico")+'">'+esc(ESTADOS_BUZON[c.estado_buzon]||c.estado_buzon)+'</span>'+(c.error?'<div class="sub">'+esc(String(c.error).slice(0,120))+'</div>':""),
+      '<span class="est '+(c.frente==="afuera"?"alto":"critico")+'">'+esc(ESTADOS_BUZON[c.estado_buzon]||c.estado_buzon)+'</span>'+(QUE_PASO[c.estado_buzon]?'<div class="sub">'+esc(QUE_PASO[c.estado_buzon])+'</div>':c.error?'<div class="sub">'+esc(String(c.error).slice(0,120))+'</div>':""),
       '<div class="sub">'+fecha(c.ultima_vez)+(c.seguimiento!=="abierto"?'<br><span class="est '+(c.seguimiento==="resuelto"?"ok":"neutro")+'">'+c.seguimiento+'</span>'+(c.resuelto_por?' '+esc(c.resuelto_por):""):"")+'</div>',
       c.seguimiento==="abierto" ? '<button class="b gh" data-resolver="'+c.id+'">Resuelto</button>' : '<button class="b gh" data-reabrir="'+c.id+'">Reabrir</button>'];
   }));
@@ -1697,6 +1715,7 @@ $("#main").addEventListener("click", function(ev){
   else if (t.id==="correrCuentas"){ var cia=$("#ciaCuentas").value; if(!cia) return msg("Elija la compañía.", true); msg("Revisando cuentas…"); accion("/api/corridas/cuentas", {empresa:Number(cia)}, "Propuestas listas en Aprobaciones."); }
   else if (d.verCia!==undefined){ ev.preventDefault(); S.filtros={receptor:"",compania:d.verCia,frente:"",seguimiento:"abierto"}; S.vista="casos"; pintar(); }
   else if (d.verRec!==undefined){ ev.preventDefault(); S.filtros={receptor:d.verRec,compania:"",frente:"",seguimiento:"abierto"}; S.vista="casos"; pintar(); }
+  else if (t.id==="fRecX"){ $("#fRec").value=""; t.hidden=true; S.filtros.receptor=""; cargarCasos(); $("#fRec").focus(); }
   else if (t.id==="fIr"){ S.filtros={receptor:$("#fRec").value.trim(),compania:$("#fCia").value,frente:$("#fFrente").value,seguimiento:$("#fSeg").value}; cargarCasos(); }
   else if (d.resolver){ var nota=prompt("Nota (opcional): qué se hizo"); if(nota===null) return; api("/api/casos/"+d.resolver+"/resolver",{nota:nota}).then(function(){ msg("Caso resuelto."); cargarCasos(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.reabrir){ api("/api/casos/"+d.reabrir+"/reabrir",{}).then(function(){ msg("Caso reabierto."); cargarCasos(); }).catch(function(e){ msg(e.message,true); }); }
@@ -1890,6 +1909,118 @@ window.addEventListener("message", function(ev){
   if (ev.origin!==location.origin || !ev.data || ev.data.oficina!=="abrir" || !S.estado) return;
   S.vista="oficina"; pintar();
 });
+
+/* ---------- buscar por aproximación en las listas de compañías (Error 41 y corrección 5 del log del 24-dic) ----------
+   Toda lista de compañías (y la de diarios de Extractos) se vuelve un campo donde se escribe cualquier parte del nombre,
+   como en Odoo: sin importar mayúsculas, tildes ni el orden de las palabras. El <select> sigue ahí, escondido, así que el
+   resto del programa lo lee y lo cambia como siempre (.value y el evento change). Una lista nueva entra con solo llamarse
+   …Cia / …Filtro o llevar data-buscar. */
+var LISTA_BUSCABLE = /(Cia|Cias|CiaDef|Filtro)$|^ciaCuentas$|^exDiario$/;
+function sinTildes(t){ return String(t==null?"":t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,""); }
+function coincide(texto, buscado){ var t=sinTildes(texto); return sinTildes(buscado).split(/\s+/).filter(Boolean).every(function(w){ return t.indexOf(w)>=0; }); }
+var VALOR_SELECT = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+var BQ_N = 0;
+function buscador(sel){
+  if (sel.dataset.buscador || sel.id==="ambiente" || !(LISTA_BUSCABLE.test(sel.id||"") || sel.dataset.buscar!==undefined)) return;
+  sel.dataset.buscador="1";
+  if (sel.multiple) return buscadorMultiple(sel);
+  var caja=document.createElement("span"); caja.className="bq";
+  var inp=document.createElement("input"); inp.className="f"; inp.type="text"; inp.autocomplete="off"; inp.spellcheck=false;
+  var lid="bq"+(++BQ_N); inp.id=(sel.id||lid)+"-buscar";
+  inp.setAttribute("role","combobox"); inp.setAttribute("aria-autocomplete","list"); inp.setAttribute("aria-expanded","false"); inp.setAttribute("aria-controls",lid);
+  var x=document.createElement("button"); x.type="button"; x.className="x"; x.textContent="×"; x.title="Limpiar"; x.setAttribute("aria-label","Limpiar la selección"); x.tabIndex=-1;
+  var ul=document.createElement("ul"); ul.id=lid; ul.hidden=true; ul.setAttribute("role","listbox");
+  sel.parentNode.insertBefore(caja, sel); caja.appendChild(inp); caja.appendChild(x); caja.appendChild(ul); caja.appendChild(sel);
+  if (sel.style.minWidth) caja.style.minWidth=sel.style.minWidth;
+  if (sel.style.display==="none") caja.style.display="none";
+  sel.hidden=true; sel.style.display="none"; sel.tabIndex=-1; sel.setAttribute("aria-hidden","true");
+  var exigido=sel.required; sel.required=false;   // un campo escondido no puede ser «required»: la exigencia pasa al buscador
+  var vacia=function(){ return [].find.call(sel.options, function(o){ return o.value===""; }); };
+  var elegida=function(){ return sel.options[sel.selectedIndex]; };
+  var marcado=-1, visibles=[];
+  var sincronizar=function(){
+    var o=elegida(), v=vacia();
+    inp.placeholder = v ? v.textContent : "escriba para buscar"; inp.title="Escriba cualquier parte del nombre";
+    inp.value = o && o.value!=="" ? o.textContent : "";
+    inp.setAttribute("aria-label", sel.getAttribute("aria-label") || sel.title || (v?v.textContent:"") || "Buscar en la lista");
+    x.hidden = !(o && o.value!=="" && v);
+    inp.setCustomValidity(exigido && !(o && o.value!=="") ? "Elija una opción de la lista." : "");
+  };
+  var cerrar=function(){ ul.hidden=true; inp.setAttribute("aria-expanded","false"); inp.removeAttribute("aria-activedescendant"); };
+  var marcar=function(i){ marcado=i; [].forEach.call(ul.children, function(li,k){ li.setAttribute("aria-selected", k===i?"true":"false"); if(k===i){ inp.setAttribute("aria-activedescendant", li.id); if(li.scrollIntoView) li.scrollIntoView({block:"nearest"}); } }); };
+  var abrir=function(texto){
+    visibles=[].filter.call(sel.options, function(o){ return !o.disabled && (!texto || o.value==="" || coincide(o.textContent, texto)); });
+    if (texto) visibles=visibles.filter(function(o){ return o.value!==""; });
+    ul.innerHTML = visibles.length ? visibles.slice(0,300).map(function(o,k){ return '<li role="option" id="'+lid+'-'+k+'" data-k="'+k+'" aria-selected="false">'+esc(o.textContent)+'</li>'; }).join("")+(visibles.length>300?'<li class="nada">… y '+(visibles.length-300)+' más: escriba otra parte del nombre</li>':"")
+      : '<li class="nada">Nada coincide con «'+esc(texto)+'».</li>';
+    ul.hidden=false; inp.setAttribute("aria-expanded","true");
+    var actual=visibles.indexOf(elegida()); marcar(texto ? (visibles.length?0:-1) : actual);
+  };
+  var elegir=function(o){
+    if (!o) return;
+    var cambia = VALOR_SELECT.get.call(sel)!==o.value;
+    VALOR_SELECT.set.call(sel, o.value); sincronizar(); cerrar();
+    if (cambia) sel.dispatchEvent(new Event("change",{bubbles:true}));
+  };
+  // el programa cambia la lista con sel.value=…: que el buscador muestre lo mismo
+  Object.defineProperty(sel, "value", { configurable:true, get:function(){ return VALOR_SELECT.get.call(sel); }, set:function(v){ VALOR_SELECT.set.call(sel, v); sincronizar(); } });
+  sel._sincronizar=function(){ if (ul.hidden) sincronizar(); };   // mientras se escribe no se toca el texto
+  var rot=sel.id && document.querySelector('label[for="'+sel.id+'"]'); if (rot) rot.htmlFor=inp.id;
+  inp.addEventListener("focus", function(){ inp.select(); abrir(""); });
+  inp.addEventListener("click", function(){ if (ul.hidden) abrir(""); });
+  inp.addEventListener("input", function(){ abrir(inp.value.trim()); });
+  inp.addEventListener("keydown", function(ev){
+    if (ev.key==="ArrowDown"||ev.key==="ArrowUp"){ ev.preventDefault(); if(ul.hidden) return abrir(""); var tope=Math.min(visibles.length,300); if(!tope) return; marcar((marcado+(ev.key==="ArrowDown"?1:-1)+tope)%tope); }
+    else if (ev.key==="Enter"){ if(!ul.hidden && visibles[marcado]){ ev.preventDefault(); elegir(visibles[marcado]); } }
+    else if (ev.key==="Escape"){ if(!ul.hidden){ ev.preventDefault(); ev.stopPropagation(); cerrar(); sincronizar(); } }
+  });
+  inp.addEventListener("blur", function(){ setTimeout(function(){
+    if (ul.hidden) return;
+    var t=inp.value.trim(), o=elegida();
+    if (!t && vacia()) elegir(vacia());
+    else if (t && !(o && o.textContent===inp.value)) { var c=[].filter.call(sel.options, function(q){ return q.value!=="" && coincide(q.textContent, t); }); if (c.length===1) elegir(c[0]); else { cerrar(); sincronizar(); } }
+    else { cerrar(); sincronizar(); }
+  }, 120); });
+  ul.addEventListener("mousedown", function(ev){ ev.preventDefault(); var li=ev.target.closest("li[data-k]"); if(li) elegir(visibles[Number(li.dataset.k)]); });
+  x.addEventListener("click", function(){ elegir(vacia()); inp.focus(); });
+  sincronizar();
+}
+// Lista de varias compañías a la vez (Cierre de mes): un campo arriba que deja solo las que coinciden (y las ya marcadas).
+function buscadorMultiple(sel){
+  var caja=document.createElement("span"); caja.className="bqm";
+  var inp=document.createElement("input"); inp.className="f"; inp.type="search"; inp.placeholder="buscar compañía…"; inp.autocomplete="off"; inp.setAttribute("aria-label","Buscar compañía en la lista");
+  sel.parentNode.insertBefore(caja, sel); caja.appendChild(inp); caja.appendChild(sel);
+  var todas=null;
+  inp.addEventListener("input", function(){
+    if (!todas || !inp.dataset.filtrando) todas=[].slice.call(sel.options);
+    var t=inp.value.trim(); inp.dataset.filtrando = t ? "1" : "";
+    var quedan=todas.filter(function(o){ return o.selected || !t || coincide(o.textContent, t); });
+    while (sel.firstChild) sel.removeChild(sel.firstChild);
+    quedan.forEach(function(o){ sel.appendChild(o); });
+  });
+}
+/* ---------- ver u ocultar la contraseña mientras se escribe (Error 39 del log del 24-dic) ---------- */
+function ojo(inp){
+  if (inp.dataset.ojo || inp.id==="token") return; inp.dataset.ojo="1";
+  var b=document.createElement("button"); b.type="button"; b.className="ojo"; b.textContent="Ver"; b.setAttribute("aria-pressed","false");
+  var que=inp.getAttribute("placeholder")||"la contraseña"; b.setAttribute("aria-label","Ver "+que); b.title="Ver lo que escribió";
+  inp.insertAdjacentElement("afterend", b);
+  b.addEventListener("click", function(){ var ver=inp.type==="password"; inp.type=ver?"text":"password"; b.textContent=ver?"Ocultar":"Ver"; b.setAttribute("aria-pressed", ver?"true":"false"); b.setAttribute("aria-label",(ver?"Ocultar ":"Ver ")+que); b.title=ver?"Ocultar lo que escribió":"Ver lo que escribió"; inp.focus(); });
+  // al enviar el formulario vuelve a quedar oculta (que el navegador no la recuerde como texto)
+  if (inp.form) inp.form.addEventListener("submit", function(){ if(inp.type==="text"){ inp.type="password"; b.textContent="Ver"; b.setAttribute("aria-pressed","false"); } });
+}
+var mejorarPendiente=false;
+function mejorar(){
+  mejorarPendiente=false;
+  [].forEach.call(document.querySelectorAll("#vista select, #vivo select"), function(sel){ if(sel.dataset.buscador){ if(sel._sincronizar) sel._sincronizar(); } else buscador(sel); });
+  [].forEach.call(document.querySelectorAll('#vista input[type="password"]'), ojo);
+}
+new MutationObserver(function(){ if(!mejorarPendiente){ mejorarPendiente=true; (window.requestAnimationFrame||setTimeout)(mejorar); } }).observe($("#cuerpo"), { childList:true, subtree:true });
+mejorar();
+// Filtro «Receptor» de Casos: Enter filtra y la × aparece en cuanto hay texto (Errores 42 y 43).
+document.addEventListener("input", function(ev){ if(ev.target.id==="fRec"){ var bx=$("#fRecX"); if(bx) bx.hidden=!ev.target.value; } });
+document.addEventListener("keydown", function(ev){ if(ev.key==="Enter" && ev.target.id==="fRec"){ ev.preventDefault(); $("#fIr").click(); } });
+
 setInterval(function(){ if (S.vista==="tablero" && S.estado && S.estado.enCurso) cargar(); }, 5000);
 })();
 </script>

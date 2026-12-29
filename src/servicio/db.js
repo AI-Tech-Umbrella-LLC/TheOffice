@@ -1248,14 +1248,22 @@ export class BaseDeDatos {
     });
     return { nuevos, actualizados, cerrados };
   }
-  casos({ receptor = null, companiaId = null, frente = null, seguimiento = "abierto", limite = 500 } = {}) {
+  // receptor: el buzón EXACTO (así ve un receptor solo lo suyo). buscar: texto libre del filtro «Receptor» de los
+  // contables (Error 42 del log del 24-dic): cualquier parte del correo del receptor o del nombre de la compañía, sin
+  // importar mayúsculas ni tildes; receptoresExtra: correos cuyo dueño se llama así (los resuelve la API en el directorio).
+  casos({ receptor = null, buscar = null, receptoresExtra = [], companiaId = null, frente = null, seguimiento = "abierto", limite = 500 } = {}) {
     const cond = [], p = [];
     if (receptor) { cond.push("receptor=?"); p.push(receptor); }
     if (companiaId) { cond.push("compania_id=?"); p.push(companiaId); }
     if (frente) { cond.push("frente=?"); p.push(frente); }
     if (seguimiento && seguimiento !== "todos") { cond.push("seguimiento=?"); p.push(seguimiento); }
     const where = cond.length ? "WHERE " + cond.join(" AND ") : "";
-    return this.todos(`SELECT * FROM casos ${where} ORDER BY ultima_vez DESC, id DESC LIMIT ?`, ...p, limite).map(desempacar);
+    const texto = sinTildes(buscar).trim();
+    if (!texto) return this.todos(`SELECT * FROM casos ${where} ORDER BY ultima_vez DESC, id DESC LIMIT ?`, ...p, limite).map(desempacar);
+    const palabras = texto.split(/\s+/), extra = new Set((receptoresExtra || []).map(c => String(c).toLowerCase()));
+    return this.todos(`SELECT * FROM casos ${where} ORDER BY ultima_vez DESC, id DESC`, ...p)
+      .filter(c => extra.has(String(c.receptor).toLowerCase()) || palabras.every(w => sinTildes(`${c.receptor} ${c.compania || ""}`).includes(w)))
+      .slice(0, limite).map(desempacar);
   }
   resolverCaso(id, quien, nota = null) {
     const r = this.correr("UPDATE casos SET seguimiento='resuelto', resuelto_por=?, resuelto_en=?, nota=? WHERE id=? AND seguimiento<>'resuelto'",
@@ -1564,6 +1572,8 @@ export function generarClave(n = 12) {
   for (let i = 0; i < n; i++) out += ALFABETO[b[i] % ALFABETO.length];
   return out;
 }
+
+export const sinTildes = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 // Columnas JSON vuelven a ser objetos.
 const JSON_COLS = new Set(["totales", "alertas", "resultado", "correo_ids", "companias", "detalle", "mensajes", "resumen", "pasos"]);

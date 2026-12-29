@@ -331,9 +331,20 @@ test("Recuperar contraseña por correo: la API nunca revela si el correo existe,
   const { db, directorio, srv, llamar } = await servidor();
   try {
     const ana = directorio.crearCuenta({ correo: "ana@firma.cr", nombre: "Ana", quien: "p" }); directorio.darAcceso(ana.id, "iasima", "contable", "p"); directorio.ponerClave(ana.id, "clave-vieja-123");
-    // sin SMTP: 503 claro (la persona sabe que debe pedir una temporal)
+    // Error 40 (log del 24-dic): sin SMTP ya no responde «no está configurado» y nada más: la solicitud queda para un
+    // administrador, que la ve en Usuarios; la respuesta es la misma exista o no el correo.
     const sinSmtp = await llamar("/api/acceso/recuperar", { metodo: "POST", cuerpo: { correo: "ana@firma.cr", base: "https://oficina.cr" } });
-    assert.equal(sinSmtp.status, 503);
+    assert.equal(sinSmtp.status, 200);
+    const rs = await sinSmtp.json(); assert.equal(rs.sinCorreo, true); assert.match(rs.mensaje, /administrador/);
+    const nadie = await (await llamar("/api/acceso/recuperar", { metodo: "POST", cuerpo: { correo: "nadie@firma.cr", base: "https://oficina.cr" } })).json();
+    assert.deepEqual(nadie, rs, "misma respuesta exista o no el correo");
+    await llamar("/api/acceso/recuperar", { metodo: "POST", cuerpo: { correo: "ana@firma.cr", base: "https://oficina.cr" } });
+    assert.equal(directorio.solicitudesClave().length, 1, "pedir dos veces deja una sola solicitud abierta");
+    assert.equal(directorio.usuariosDe("iasima").find(u => u.correo === "ana@firma.cr").pidio_clave != null, true);
+    assert.ok(directorio.auditoria().some(x => x.accion === "pedir-clave-al-administrador" && x.objeto_id === ana.id));
+    directorio.ponerClave(ana.id, "clave-vieja-123", { temporal: true, quien: "admin" });
+    assert.equal(directorio.solicitudesClave().length, 0, "al darle una contraseña la solicitud queda atendida");
+    directorio.ponerClave(ana.id, "clave-vieja-123");
     // el restablecimiento en sí, con un enlace emitido por el directorio (como lo haría el correo)
     directorio.crearRestablecimiento(ana.id, h("enlace-1"));
     const mirar = await llamar("/api/acceso/restablecer?token=enlace-1");
