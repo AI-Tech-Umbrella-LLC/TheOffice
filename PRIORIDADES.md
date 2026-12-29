@@ -4,6 +4,19 @@
 > Objetivo: dejarlo listo lo antes posible. Este archivo lo leen Claude Code y Duet para saber dónde estamos.
 > Los entregables están en orden; los marcados *(propuesta)* esperan confirmación de Memo.
 
+## Estado (29-dic-2026) — bitácoras de Victor del 24 y 27-dic (Errores 39–65)
+
+Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este orden).
+
+- **Entrada y Casos** (`fix/log-24dic-entrada-casos`; Errores 39–45): botón «Ver/Ocultar» en toda contraseña (39);
+  «¿Olvidó su contraseña?» sin correo configurado ya no termina en «no está configurado»: la solicitud queda para un
+  administrador, que la ve en Usuarios («pidió contraseña» y contador en el menú) y da una temporal (40 — el envío del
+  enlace por correo sigue dependiendo de poner el SMTP en Railway); toda lista de compañías es un campo de búsqueda por
+  aproximación, sin tildes ni orden de palabras (41 y corrección 5); el filtro «Receptor» busca por cualquier parte del
+  correo, del nombre de la persona o de la compañía (42) y tiene × para limpiar (43); los frentes se llaman «Reclamar al
+  proveedor» y «Revisar en la oficina» (44); «Qué pasó» de un tiquete dice «Es un tiquete electrónico, no se puede
+  registrar en la contabilidad» (45).
+
 ## Estado (22-dic-2026)
 
 - Repo en `AI-Tech-Umbrella-LLC/TheOffice` (transferido el 21-dic; `memogrg/TheOffice` redirige). `main` protegido: PR + check
