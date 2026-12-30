@@ -63,9 +63,19 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
   const items = [];      // { ciaId, cuentaId, partnerId, partner, monedaId, enMoneda, libros }
   if (conMoneda.length) {
     const g = await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ["account_id", "in", conMoneda.map(c => c.id)], ["date", "<", hM]],
-      ["amount_currency:sum", "balance:sum"], ["company_id", "account_id"]], { lazy: false });
-    for (const x of g) items.push({ ciaId: idDe(x.company_id), compania: nombreDe(x.company_id), cuentaId: idDe(x.account_id), partnerId: null, partner: null,
-      monedaId: info.get(idDe(x.account_id))?.monedaId, enMoneda: Number(x.amount_currency) || 0, libros: Number(x.balance) || 0, forzarMoneda: true });
+      ["amount_currency:sum", "balance:sum"], ["company_id", "account_id", "currency_id"]], { lazy: false });
+    // Error 76 (log del 30-dic): Odoo solo entrega la suma de amount_currency si se agrupa por moneda; agrupado solo por
+    // cuenta llegaba en cero, y la app proponía como pérdida TODO el saldo en libros del banco («USD 0 × tipo = 0»).
+    // El saldo en moneda es el de los apuntes en la moneda de la cuenta; el saldo en libros, el de todos sus apuntes.
+    const porCuenta = new Map();
+    for (const x of g) {
+      const k = `${idDe(x.company_id)}|${idDe(x.account_id)}`, monedaId = info.get(idDe(x.account_id))?.monedaId;
+      const it = porCuenta.get(k) || { ciaId: idDe(x.company_id), compania: nombreDe(x.company_id), cuentaId: idDe(x.account_id), partnerId: null, partner: null, monedaId, enMoneda: 0, libros: 0, forzarMoneda: true };
+      it.libros += Number(x.balance) || 0;
+      if (idDe(x.currency_id) === monedaId) it.enMoneda += Number(x.amount_currency) || 0;
+      porCuenta.set(k, it);
+    }
+    items.push(...porCuenta.values());
   }
   if (cxcxp.length) {
     const g = await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ["account_id", "in", cxcxp.map(c => c.id)], ["date", "<", hM],
@@ -114,7 +124,7 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
     } catch { return null; }
   };
 
-  const resultado = [], asientosSugeridos = [];
+  const resultado = [], asientosSugeridos = [], sinSaldoEnMoneda = [];
   for (const cia of companias) {
     const mias = items.filter(i => i.ciaId === cia.id && i.monedaId && i.monedaId !== idDe(cia.currency_id));
     if (!mias.length) continue;
@@ -123,6 +133,9 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
     for (const i of mias) {
       const t = tasaDe(i.monedaId, cia.id);
       if (!t || !t.rate) { sinTasa = true; continue; }
+      // Si el saldo en moneda llega en cero y en libros no, no se propone llevar todo el saldo a pérdida o ganancia:
+      // se avisa para que una persona lo mire (puede ser un dato mal leído o una cuenta vaciada con un resto en colones).
+      if (i.forzarMoneda && Math.abs(i.enMoneda) < 0.005 && Math.abs(i.libros) >= minimo) { sinSaldoEnMoneda.push({ compania: cia.name, companiaId: cia.id, cuenta: info.get(i.cuentaId)?.nombre || String(i.cuentaId), moneda: nombreMoneda(i.monedaId), libros: r2(i.libros) }); continue; }
       const tc = 1 / t.rate, revaluado = r2(i.enMoneda * tc), dif = r2(revaluado - i.libros);
       const mon = nombreMoneda(i.monedaId);
       porMoneda[mon] = { tipoCambio: Math.round(tc * 100) / 100, fechaTasa: t.name, fuente: t.fuente };
@@ -171,6 +184,8 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
   const sc = resultado.filter(r => r.sinConfiguracion && r.ajustes);
   if (sc.length) alertas.push({ nivel: "alto", texto: `${sc.length} compañías con saldos en dólares sin cuentas o diario de diferencial cambiario configurados: el asiento queda con la contrapartida por definir. En Aprobaciones cada uno trae sugerida la cuenta que usan los demás clientes y se puede usar o crear ahí mismo.`,
     detalle: sc.slice(0, 8).map(r => r.compania) });
+  if (sinSaldoEnMoneda.length) alertas.push({ nivel: "alto", texto: `${sinSaldoEnMoneda.length} cuentas en moneda extranjera con saldo en libros pero cero en su moneda: no se les propone diferencial (sería llevar todo el saldo a pérdida o ganancia). Revise la cuenta en Odoo: si de verdad quedó en cero, el resto en colones se ajusta a mano.`,
+    detalle: sinSaldoEnMoneda.slice(0, 10).map(x => `${x.compania} — ${x.cuenta}: ${x.moneda} 0, en libros ₡${colones(x.libros)}`) });
   if (!tasaFija) alertas.push({ nivel: "alto", texto: `Sin tipo de VENTA del BCCR para el ${fecha}: los asientos usan el tipo de Odoo. Fíjelo en CAMBIARIO_TASAS (${mes}=…) o revise que la Oficina llegue a api.hacienda.go.cr.`, detalle: [] });
   else if (bccr.aproximado) alertas.push({ nivel: "info", texto: `El tipo de cambio del ${fecha} no se consiguió: se usó el del ${bccr.fecha} (${tasaFija}). Confírmelo o fíjelo en CAMBIARIO_TASAS.`, detalle: [] });
   if (totales.sinTasa) alertas.push({ nivel: "alto", texto: `${totales.sinTasa} compañías sin tipo de cambio en Odoo para ${fecha}: revisar la carga de tasas.`, detalle: resultado.filter(r => r.sinTasa).slice(0, 8).map(r => r.compania) });
@@ -181,6 +196,6 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
   return {
     agente: meta.nombre, titulo: `Diferencial cambiario al ${fecha}`, corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
-    mes, fecha, reversa, totales, companias: resultado, sinMoneda: sinMoneda.slice(0, 200), asientosSugeridos, alertas
+    mes, fecha, reversa, totales, companias: resultado, sinMoneda: sinMoneda.slice(0, 200), sinSaldoEnMoneda: sinSaldoEnMoneda.slice(0, 200), asientosSugeridos, alertas
   };
 }

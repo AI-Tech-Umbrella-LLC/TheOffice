@@ -11,6 +11,9 @@ export const meta = {
   modelo: "bdt.invoice.email", escribe: false
 };
 
+// Odoo manda el mismo error en inglés o en español según el idioma con que corrió el proceso del buzón: cada causa se
+// reconoce en los dos (Error 68 del log del 30-dic: 81 de 97 correos «sin causa conocida» eran causas ya catalogadas,
+// escritas en español).
 // Cada causa: cómo se reconoce, qué significa, qué hacer, quién, y de qué tipo es el arreglo.
 export const CAUSAS = [
   { id: "periodo-fiscal", re: /periodo fiscal\D*?(\d{4}-\d{2})-\d{2}/i,
@@ -21,15 +24,15 @@ export const CAUSAS = [
     titulo: "Impuesto de compra que no existe en la compañía", detalle: m => `IVA ${m[1]} tarifa ${m[2]} (${m[3].trim()})`,
     accion: "Crear o reactivar en la compañía el impuesto de compra indicado (código y tarifa) y reprocesar.",
     responsable: "TecnoDEM o contador", arreglo: "configuración", frente: "adentro" },
-  { id: "medio-de-pago", re: /Payment method not found for code/i,
+  { id: "medio-de-pago", re: /Payment method not found for code|no se encontr[oó] (el |un )?(m[eé]todo|medio) de pago|(m[eé]todo|medio) de pago no encontrado/i,
     titulo: "Medio de pago del XML sin configurar", detalle: () => null,
     accion: "Configurar el medio de pago (código de Hacienda) que traen estos XML, o uno por omisión, y reprocesar.",
     responsable: "TecnoDEM", arreglo: "configuración", frente: "adentro" },
-  { id: "receptor-otra-cedula", re: /Tax ID of the receptor is (\d+) and does not match/i,
-    titulo: "Factura a nombre de otra cédula", detalle: m => `cédula ${m[1]}`,
+  { id: "receptor-otra-cedula", re: /Tax ID of the receptor is (\d+) and does not match|identificaci[oó]n del receptor es (\d+) y no coincide/i,
+    titulo: "Factura a nombre de otra cédula", detalle: m => `cédula ${m[1] || m[2]}`,
     accion: "No es de esta compañía o el emisor puso mal la cédula del receptor: pedir que la anule y la emita a la cédula correcta, o pasarla a la compañía dueña de esa cédula.",
     responsable: "Receptor (reclamo al emisor)", arreglo: "emisor", frente: "afuera" },
-  { id: "proveedor-duplicado", re: /supplier exists more than once:?\s*(.*)$/i,
+  { id: "proveedor-duplicado", re: /(?:supplier exists more than once|proveedor existe m[aá]s de una vez):?\s*(.*)$/i,
     titulo: "Proveedor repetido en Contactos", detalle: m => (m[1] || "").trim().slice(0, 70) || null,
     accion: "Fusionar los contactos repetidos del proveedor (misma cédula) y reprocesar.",
     responsable: "Contador", arreglo: "datos", frente: "adentro" },
@@ -49,11 +52,11 @@ export const CAUSAS = [
     titulo: "Unidad de medida del XML sin configurar", detalle: () => null,
     accion: "Crear o asociar en Odoo la unidad de medida que traen estos XML y reprocesar.",
     responsable: "TecnoDEM o contador", arreglo: "configuración", frente: "adentro" },
-  { id: "error-del-programa", re: /Traceback|KeyError|TypeError|ValueError|AttributeError|NoneType|psycopg|odoo\.exceptions|singleton|list index out of range/i,
+  { id: "error-del-programa", re: /Traceback|KeyError|TypeError|ValueError|AttributeError|UnboundLocalError|NoneType|psycopg|odoo\.exceptions|singleton|list index out of range|cannot access local variable|object has no attribute|is not defined/i,
     titulo: "Error del programa al procesar el correo", detalle: () => null,
     accion: "No es de la compañía ni del proveedor: es un fallo del módulo del buzón. Reportarlo a TecnoDEM con un ejemplo y reprocesar cuando lo corrijan.",
     responsable: "TecnoDEM", arreglo: "revisar", frente: "adentro" },
-  { id: "duplicado", re: /Duplicate invoice detected/i,
+  { id: "duplicado", re: /Duplicate invoice detected|factura duplicada/i,
     titulo: "Documento ya registrado (reenvío)", detalle: () => null,
     accion: "Nada que corregir: es un reenvío. Confirmar que el original está registrado y marcar resuelto.",
     responsable: "—", arreglo: "ninguno", frente: "adentro" }

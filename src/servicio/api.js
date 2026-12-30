@@ -270,6 +270,15 @@ export function crearApi(opciones) {
     return r.error ? error(r.codigo || 400, r.error) : r;
   });
 
+  // --- Recurrentes: marcar un proveedor como «no recurrente» en una compañía (Error 78). Rige desde la corrida siguiente;
+  // en la última corrida guardada se quita de las listas para que no siga a la vista.
+  ruta("GET", "/api/recurrentes/no-recurrentes", (q, p, c, quien, ctx) => ctx.db.noRecurrentes());
+  ruta("POST", "/api/recurrentes/no-recurrente", (q, p, cuerpo, quien, ctx) => {
+    const companiaId = Number(cuerpo.companiaId), proveedorId = Number(cuerpo.proveedorId);
+    if (!companiaId || !proveedorId) return error(400, "Faltan la compañía y el proveedor.");
+    return { ok: ctx.db.marcarNoRecurrente({ companiaId, proveedorId, compania: cuerpo.compania || null, proveedor: cuerpo.proveedor || null }, quien, cuerpo.quitar === true) };
+  });
+
   // --- cambios masivos al plan de cuentas (objetivo 5)
   ruta("GET", "/api/cambios", (q, p, c, quien, ctx) => ctx.db.cambios({ estado: q.estado || "abiertos" }));
   ruta("POST", "/api/cambios", async (q, p, cuerpo, quien, ctx) => {

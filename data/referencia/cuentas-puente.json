@@ -3,7 +3,7 @@
   "version": "1.0 · propuesta",
   "estado": "PROPUESTA — pendiente de revisión de Victor",
   "puentes": [
-    { "id": "salarios", "titulo": "Salarios por pagar", "patron": "salari\\w*\\s+(por|a)\\s+pagar|planillas? por pagar", "periodicidad": 0, "tipos": ["liability_current"] },
+    { "id": "salarios", "titulo": "Salarios por pagar", "patron": "(salari\\w*|sueldos?)\\s+(acumulad\\w+\\s+)?(por|a|x)\\s+pagar|planillas?\\s+(acumulad\\w+\\s+)?(por|a|x)\\s+pagar", "periodicidad": 0, "tipos": ["liability_current"] },
     { "id": "cargas-sociales", "titulo": "CCSS y cargas sociales por pagar", "patron": "\\bccss\\b|cargas sociales|cuotas (patronales|obrer)", "periodicidad": 1, "tipos": ["liability_current"] },
     { "id": "iva", "titulo": "IVA por pagar", "patron": "\\biva\\b.*(por pagar|debito)|debito fiscal", "periodicidad": 1, "tipos": ["liability_current"] },
     { "id": "iva-credito", "titulo": "IVA crédito fiscal", "patron": "credito\\w* (por|para|de) iva|iva acreditable|credito fiscal|iva soportado", "excluir": "proyecto|obra|en proceso|^1\\.01\\.17\\b", "periodicidad": 1, "tipos": ["asset_current"], "saldoAFavor": true },

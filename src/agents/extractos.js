@@ -282,8 +282,9 @@ export async function ejecutar({ odoo, cfg, log, db }) {
     const ult = extractos.filter(e => e.diario_id === x.d.id && e.saldo_final != null && e.formato !== "tecnodem").sort((a, b) => String(b.hasta).localeCompare(String(a.hasta)) || b.id - a.id)[0];
     let saldoLibros = null;
     if (ult && x.cuentaId) {
-      const g = await odoo.leer("account.move.line", "read_group", [[["account_id", "=", x.cuentaId], ["parent_state", "=", "posted"], ["date", "<=", ult.hasta]], ["balance:sum", "amount_currency:sum"], ["account_id"]], { lazy: false });
-      saldoLibros = g.length ? r2(x.enMoneda ? g[0].amount_currency : g[0].balance) : 0;
+      const g = await odoo.leer("account.move.line", "read_group", [[["account_id", "=", x.cuentaId], ["parent_state", "=", "posted"], ["date", "<=", ult.hasta]], ["balance:sum", "amount_currency:sum"], ["account_id", "currency_id"]], { lazy: false });
+      // agrupado por moneda: sin eso Odoo no entrega la suma de amount_currency (Error 76 del log del 30-dic)
+      saldoLibros = r2(x.enMoneda ? g.filter(y => !x.monedaId || idDe(y.currency_id) === x.monedaId).reduce((t, y) => t + (Number(y.amount_currency) || 0), 0) : g.reduce((t, y) => t + (Number(y.balance) || 0), 0));
     }
     const sinLibros = r2(ls.filter(l => l.estado !== "en-libros" && l.estado !== "registrada" && (!ult || l.fecha <= ult.hasta)).reduce((t, l) => t + l.monto, 0));
     const enTransito = r2(x.transito.filter(a => !ult || a.fecha <= ult.hasta).reduce((t, a) => t + a.monto, 0));

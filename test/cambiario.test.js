@@ -143,3 +143,21 @@ test("Tipo de cambio del BCCR por Hacienda: se guarda día a día, el fin de mes
     assert.equal(r6.totales.tipoCambioFuente, "Odoo");
   } finally { srv.close(); }
 });
+
+test("Error 76 (log del 30-dic): el saldo en dólares de un banco se lee agrupando por moneda; si llega en cero y en libros no, se avisa en vez de proponer el asiento", async () => {
+  const datos = instancia();
+  // el simulador se porta como Odoo: sin agrupar por currency_id, la suma de amount_currency llega en cero
+  const sinMoneda = await new OdooSimulado(datos).leer("account.move.line", "read_group", [[["account_id", "=", 10], ["company_id", "=", 1]], ["amount_currency:sum", "balance:sum"], ["company_id", "account_id"]], { lazy: false });
+  assert.equal(sinMoneda[0].amount_currency, 0); assert.equal(sinMoneda[0].balance, 480000);
+  const r = await cambiario.ejecutar({ odoo: new OdooSimulado(datos), cfg: { CAMBIARIO_MES: "2026-02" }, log: silencio });
+  const banco = r.asientosSugeridos.find(a => a.companiaId === 1).lineas.find(l => l.cuentaId === 10);
+  assert.deepEqual([banco.debito, banco.credito], [20000, 0], "$1.000 a 500 = 500.000 contra 480.000 en libros: +20.000, no «USD 0 × 500 = 0» con todo el saldo a pérdida");
+  assert.match(banco.fuente, /USD 1.000 × 500 = 500.000; en libros 480.000/);
+  // una cuenta en dólares con saldo en libros y cero dólares: no se propone, se avisa
+  datos["account.move.line"].push({ id: 9001, company_id: [1, "Uno"], account_id: [10, "Banco BAC dólares"], date: "2026-02-20", parent_state: "posted", balance: -480000, amount_currency: -1000, currency_id: [2, "USD"] },
+    { id: 9002, company_id: [1, "Uno"], account_id: [10, "Banco BAC dólares"], date: "2026-02-21", parent_state: "posted", balance: 7000, amount_currency: 0, currency_id: [2, "USD"] });
+  const r2 = await cambiario.ejecutar({ odoo: new OdooSimulado(datos), cfg: { CAMBIARIO_MES: "2026-02" }, log: silencio });
+  assert.equal(r2.asientosSugeridos.find(a => a.companiaId === 1).lineas.some(l => l.cuentaId === 10), false, "sin línea para ese banco");
+  assert.deepEqual(r2.sinSaldoEnMoneda.map(x => [x.companiaId, x.cuenta, x.libros]), [[1, "Banco BAC dólares", 7000]]);
+  assert.ok(r2.alertas.some(a => a.nivel === "alto" && /saldo en libros pero cero en su moneda/.test(a.texto)));
+});
