@@ -96,6 +96,8 @@ export async function ejecutar({ odoo, cfg, log }) {
   return {
     agente: meta.nombre, titulo: "Calidad de datos de contactos", corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
+// Error 79 (log del 30-dic): cuántos hay de verdad en cada lista que se guarda recortada, para decirlo en la pantalla.
+    cuantos: { duplicados: duplicados.length, parecidos: parecidos.length, cedulas: cedulas.length, sinCedula: sinCedula.length, sinCorreo: sinCorreo.length, correosMalos: correosMalos.length, archivados: archivadosConDocs.length },
     totales, duplicados: duplicados.slice(0, 300), parecidos: parecidos.slice(0, 200), cedulas: cedulas.slice(0, 300), sinCedula: sinCedula.slice(0, 300),
     sinCorreo: sinCorreo.slice(0, 400), correosMalos: correosMalos.slice(0, 200), archivados: archivadosConDocs.slice(0, 100), alertas
   };

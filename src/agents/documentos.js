@@ -110,6 +110,7 @@ export async function ejecutar({ odoo, cfg, log }) {
   return {
     agente: meta.nombre, titulo: "Notas de crédito y consecutivos de venta", corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
+    cuantos: { notas: notas.length, consecutivos: consecutivos.length },
     totales, notas: notas.slice(0, 400), consecutivos: consecutivos.slice(0, 200), alertas
   };
 }

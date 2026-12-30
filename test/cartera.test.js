@@ -59,6 +59,18 @@ test("Cartera: antigüedad, morosos, sin correo, pagos próximos, notas sin apli
   assert.equal(rec.documentos, 2, "solo las vencidas");
   assert.equal(r.pagosProximos[0].enDias, 5);
   assert.equal(r.notas.length, 1);
+  // Error 79 (log del 30-dic): el resultado dice cuántos hay de verdad en cada lista que guarda recortada
+  assert.deepEqual(r.cuantos, { morosos: 2, sinCorreo: 1, pagosProximos: r.pagosProximos.length, notas: 1 });
+  assert.equal(r.recordatoriosActivos, true);
+});
+
+test("Error 81 (log del 30-dic): con los recordatorios apagados el aviso lo dice sin nombres técnicos y la pantalla lo sabe", async () => {
+  const r = await cartera.ejecutar({ odoo: new OdooSimulado(instancia()), cfg: { CARTERA_CORTE: "2026-02-28" }, log: () => {} });
+  assert.equal(r.recordatoriosActivos, false);
+  assert.equal(r.recordatorios.length, 0);
+  const aviso = r.alertas.find(a => /facturas vencidas/.test(a.texto)).texto;
+  assert.match(aviso, /los recordatorios de cobro están apagados/);
+  assert.doesNotMatch(aviso, /CARTERA_RECORDATORIOS|[A-Z]{4,}_[A-Z]{4,}/);
 });
 
 test("Los recordatorios quedan como borradores en Correos y la corrida siguiente reemplaza los no enviados", async () => {

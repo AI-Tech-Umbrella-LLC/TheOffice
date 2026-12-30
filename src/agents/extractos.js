@@ -321,6 +321,7 @@ export async function ejecutar({ odoo, cfg, log, db }) {
   return {
     agente: meta.nombre, titulo: "Extractos bancarios contra libros", corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
+    cuantos: { cobros: cobros.length, pagos: pagos.length },
     totales: { ...totales, tecnodem: tecnodem ? tecnodem.nuevas : null }, bancos, cobros: cobros.slice(0, 300), pagos: pagos.slice(0, 300), asientosSugeridos, cambios, alertas
   };
 }

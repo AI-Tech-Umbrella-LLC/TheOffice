@@ -193,6 +193,9 @@ export class BaseDeDatos {
     const conv = columnas("conversaciones");
     if (!conv.has("abierta")) this.db.exec("ALTER TABLE conversaciones ADD COLUMN abierta INTEGER NOT NULL DEFAULT 1");
     if (!conv.has("titulo")) this.db.exec("ALTER TABLE conversaciones ADD COLUMN titulo TEXT");
+    // Error 66 (log del 30-dic): tema o cliente para agruparlas, y si el nombre lo puso la persona
+    if (!conv.has("grupo")) this.db.exec("ALTER TABLE conversaciones ADD COLUMN grupo TEXT");
+    if (!conv.has("nombrada")) this.db.exec("ALTER TABLE conversaciones ADD COLUMN nombrada INTEGER NOT NULL DEFAULT 0");
     this.db.exec("CREATE INDEX IF NOT EXISTS conversaciones_quien ON conversaciones(quien, abierta, ultimo)");
     // Consultas al contador que deja Cuentas (paso 3 y 4 de la guía de clasificación)
     this.db.exec(`CREATE TABLE IF NOT EXISTS consultas (
@@ -1440,7 +1443,7 @@ export class BaseDeDatos {
   conversacionActual(quien) {
     return desempacar(this.uno("SELECT * FROM conversaciones WHERE quien=? AND abierta=1 ORDER BY ultimo DESC LIMIT 1", quien));
   }
-  guardarConversacion(id, { quien, modo, mensajes, turno }) {
+  guardarConversacion(id, { quien, modo, mensajes, turno, grupo = null }) {
     const ahora = this.#ahora();
     if (id) {
       const c = this.conversacion(id);
@@ -1451,9 +1454,16 @@ export class BaseDeDatos {
     // una sola abierta por persona
     this.correr("UPDATE conversaciones SET abierta=0 WHERE quien=? AND abierta=1", quien);
     const titulo = String(turno?.pregunta || "").slice(0, 80) || null;
-    const r = this.correr("INSERT INTO conversaciones (quien, inicio, ultimo, modo, mensajes, resumen, abierta, titulo) VALUES (?,?,?,?,?,?,1,?)",
-      quien, ahora, ahora, modo, JSON.stringify(mensajes), JSON.stringify([turno]), titulo);
+    const r = this.correr("INSERT INTO conversaciones (quien, inicio, ultimo, modo, mensajes, resumen, abierta, titulo, grupo) VALUES (?,?,?,?,?,?,1,?,?)",
+      quien, ahora, ahora, modo, JSON.stringify(mensajes), JSON.stringify([turno]), titulo, grupo || null);
     return Number(r.lastInsertRowid);
+  }
+  // El nombre y el tema (o cliente) que la persona le pone a su conversación. No toca «ultimo»: renombrar no la rejuvenece.
+  nombrarConversacion(id, quien, { titulo, grupo }) {
+    const c = this.conversacion(id);
+    if (!c || c.quien !== quien) return false;
+    this.correr("UPDATE conversaciones SET titulo=?, grupo=?, nombrada=1 WHERE id=?", titulo, grupo || null, id);
+    return true;
   }
   cerrarConversacion(id) { return this.correr("UPDATE conversaciones SET abierta=0 WHERE id=?", id).changes > 0; }
   reabrirConversacion(id, quien) {
@@ -1468,7 +1478,7 @@ export class BaseDeDatos {
     const cond = [], p = [];
     if (quien) { cond.push("quien=?"); p.push(quien); }
     if (desde) { cond.push("ultimo>=?"); p.push(desde); }
-    const sql = `SELECT id, quien, inicio, ultimo, modo, abierta, titulo, resumen FROM conversaciones${cond.length ? " WHERE " + cond.join(" AND ") : ""} ORDER BY ultimo DESC LIMIT ?`;
+    const sql = `SELECT id, quien, inicio, ultimo, modo, abierta, titulo, grupo, nombrada, resumen FROM conversaciones${cond.length ? " WHERE " + cond.join(" AND ") : ""} ORDER BY ultimo DESC LIMIT ?`;
     return this.todos(sql, ...p, limite).map(desempacar);
   }
   purgarConversaciones(dias = 30) {

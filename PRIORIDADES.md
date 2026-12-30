@@ -27,6 +27,14 @@ Tres entregables apilados (cada rama sale de la anterior; se mezclan en este ord
   del plugin se guarda en el ambiente (84). Horas en hora de Costa Rica y ejemplos sin repetir (85).
   *Al salir el decreto de tramos de cada año hay que agregar su tabla al archivo. La 102 sigue al 30 % general (las
   escalonadas de PYME, por validar).*
+- **Cierre de mes, filtros, listas y Director** (`fix/log-30dic-cierre-filtros-director`; Errores 66, 67, 69, 79, 81
+  y 86): el ítem «IVA del mes» se compara con el 150 preparado; si no calzan queda pendiente con los dos montos, la
+  diferencia, cuánto de ella es IVA de compras sin comprobante y el aviso cuando los dos cálculos son de días distintos
+  (67). Filtro por compañía con búsqueda aproximada en Hallazgos, Cierre de mes y Extractos; en Extractos las cuentas
+  de cada cliente salen juntas (69, 86). Las listas largas dicen «80 de 119» y traen el botón para verlas todas; los
+  agentes guardan en `cuantos` el total real de cada lista recortada (79). Textos sin nombres técnicos (81). Las
+  conversaciones del Director llevan el nombre que les pone la persona y un tema o cliente (se propone solo si la
+  primera pregunta nombra a una compañía), salen agrupadas y tienen buscador (66).
 
 ## Estado (29-dic-2026) — bitácoras de Victor del 24 y 27-dic (Errores 39–65)
 

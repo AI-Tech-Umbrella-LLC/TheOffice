@@ -406,3 +406,45 @@ test("el Director lanza eeff con empresa, corte y comparativo (nunca sin empresa
   assert.equal(h.preparados.length, 1); assert.equal(h.preparados[0].controlesError, 0); assert.equal(h.preparados[0].definitivo, true);
   assert.deepEqual(await director.ejecutarHerramienta("hallazgos", { agente: "eeff", compania: 99 }, "memo").then(x => x.preparados), []);
 });
+
+test("Error 66 (log del 30-dic): las conversaciones llevan un nombre que pone la persona y un tema o cliente; el tema se propone solo cuando la pregunta nombra a una compañía", async () => {
+  const { temaDe } = await import("../src/lib/conversaciones.js");
+  const cias = [{ id: 1, name: "Ceiba Verde S.A." }, { id: 2, name: "Inversiones Lirio Limitada" }, { id: 3, name: "Servicios Lirio del Sur S.R.L." }];
+  assert.equal(temaDe("revisá las cuentas de ceiba verde", cias), "Ceiba Verde S.A.");
+  assert.equal(temaDe("¿qué le falta a Ceiba para cerrar?", cias), "Ceiba Verde S.A.", "basta la palabra que la distingue");
+  assert.equal(temaDe("¿cómo va lirio?", cias), null, "dos compañías calzan: no se adivina");
+  assert.equal(temaDe("¿cómo va lirio del sur?", cias), "Servicios Lirio del Sur S.R.L.");
+  assert.equal(temaDe("¿cómo está el buzón?", cias), null);
+  assert.equal(temaDe("servicios pendientes de inversiones", cias), null, "las palabras genéricas no identifican a nadie");
+
+  const api = apiFalsa([textoFinal("Uno."), textoFinal("Dos."), textoFinal("Tres.")]);
+  const { db, corridas, cfg, raiz, director } = armar({ CLAUDE_API_KEY: "clave" }, api);
+  mkdirSync(join(raiz, "data"), { recursive: true }); writeFileSync(join(raiz, "data", "companias.json"), JSON.stringify(cias));
+  const srv = crearApi({ db, corridas, programador: null, director, cfg, raiz });
+  await new Promise(ok => srv.listen(0, ok));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const post = (p, cuerpo, quien = "memo") => fetch(url + p, { method: "POST", headers: { "Content-Type": "application/json", "X-Quien": quien }, body: JSON.stringify(cuerpo) });
+  const lista = () => fetch(url + "/api/director", { headers: { "X-Quien": "memo" } }).then(r => r.json()).then(j => j.conversaciones);
+  try {
+    const r1 = await post("/api/director", { mensaje: "¿qué le falta a Ceiba para cerrar?" }).then(r => r.json());
+    const r2 = await post("/api/director", { mensaje: "¿cómo está el buzón?", nueva: true }).then(r => r.json());
+    let l = await lista();
+    assert.equal(l.find(c => c.id === r1.conversacion).grupo, "Ceiba Verde S.A.", "el tema se propone solo");
+    assert.equal(l.find(c => c.id === r2.conversacion).grupo, null);
+    // la persona le pone nombre y tema
+    const n = await post(`/api/director/${r2.conversacion}/nombre`, { titulo: "  Buzón de diciembre  ", grupo: "Buzón" });
+    assert.equal(n.status, 200);
+    l = await lista();
+    assert.deepEqual([l.find(c => c.id === r2.conversacion).titulo, l.find(c => c.id === r2.conversacion).grupo], ["Buzón de diciembre", "Buzón"]);
+    // seguir conversando no le cambia el nombre
+    await post("/api/director", { mensaje: "¿y hoy?", conversacion: r2.conversacion });
+    assert.equal(db.conversacion(r2.conversacion).titulo, "Buzón de diciembre");
+    // solo la dueña la renombra; el nombre no puede quedar vacío
+    assert.equal((await post(`/api/director/${r2.conversacion}/nombre`, { titulo: "x" }, "victor")).status, 404);
+    assert.equal((await post(`/api/director/${r2.conversacion}/nombre`, { titulo: "   " })).status, 400);
+    // quitar el tema la devuelve a «sin tema»
+    await post(`/api/director/${r1.conversacion}/nombre`, { titulo: "Cierre de Ceiba", grupo: "" });
+    assert.equal(db.conversacion(r1.conversacion).grupo, null);
+    assert.equal(db.auditoria().filter(a => a.accion === "nombrar").length, 2);
+  } finally { srv.close(); }
+});

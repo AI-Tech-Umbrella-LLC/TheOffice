@@ -55,6 +55,8 @@ test("Calidad de datos: lo que frena el buzón y lo que deja clientes sin factur
   assert.deepEqual(r.correosMalos.map(s => s.nombre), ["Distribuidora Pérez S.A."]);
   assert.deepEqual(r.archivados.map(a => a.nombre), ["Viejo Proveedor"]);
   assert.match(r.alertas[0].texto, /supplier exists more than once/);
+  // Error 79 (log del 30-dic): cuántos hay de verdad en cada lista (la pantalla dice «80 de 119» y deja verlos todos)
+  assert.deepEqual(r.cuantos, { duplicados: 1, parecidos: 1, cedulas: 2, sinCedula: 1, sinCorreo: 1, correosMalos: 1, archivados: 1 });
 });
 
 test("El Director lleva las preguntas de contactos al agente de calidad de datos", () => {
