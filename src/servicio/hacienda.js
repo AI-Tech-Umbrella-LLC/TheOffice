@@ -17,6 +17,7 @@
 // semáforo igual o ponerlo peor.
 import { paquete150, paqueteRenta, esRenta, RENTA, juezDeReglas, comparar, semaforoDe, FORMULARIOS, r2, fichaParaPaquete, TARIFAS, tipoDeFactor, tarifaAplicada, distribucionDeVentas, SIN_IVA } from "../lib/hacienda.js";
 import { leerCSV, leerMonto } from "../lib/diferidos.js";
+import { horaLocal } from "../lib/meses.js";
 
 const API = "https://api.anthropic.com/v1/messages";
 const PEOR = { verde: 0, amarillo: 1, rojo: 2 };
@@ -34,7 +35,7 @@ export function recalcular({ db, id }) {
     const ficha = fichaParaPaquete(db.fichaIva ? db.fichaIva(d.compania_id) : null);   // la ficha pudo cambiar desde la corrida
     nuevo = paquete150({ compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, agregados: p.fuentes || [], extra: { ...p.extra, ficha, proporcion: aj.proporcion ?? null, saldoAFavorAnterior: aj.saldoAnterior ?? p.extra?.saldoAFavorAnterior ?? 0, fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : p.extra?.fuenteSaldoAnterior } });
   }
-  else if (esRenta(d.impuesto)) nuevo = paqueteRenta({ impuesto: d.impuesto, compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, saldos: p.fuentes || [], extra: { ...p.extra, tarifa: aj.tarifa ?? p.extra?.tarifa ?? 30, pagosParciales: aj.pagosParciales ?? p.extra?.pagosParciales ?? 0, retenciones: aj.retenciones ?? p.extra?.retenciones ?? 0 } });
+  else if (esRenta(d.impuesto)) nuevo = paqueteRenta({ impuesto: d.impuesto, compania: d.compania, companiaId: d.compania_id, periodo: d.periodo, saldos: p.fuentes || [], extra: { ...p.extra, tarifaPendiente: undefined, porTramos: undefined, tarifa: aj.tarifa ?? (d.impuesto === "102" ? p.extra?.tarifa ?? 30 : undefined), creditos: aj.creditos ?? p.extra?.creditos ?? 0, pagosParciales: aj.pagosParciales ?? p.extra?.pagosParciales ?? 0, retenciones: aj.retenciones ?? p.extra?.retenciones ?? 0 } });
   else return { ok: true, sinCambio: true };
   nuevo.fuentes = p.fuentes;
   const juez = juezDeReglas(nuevo);
@@ -42,8 +43,18 @@ export function recalcular({ db, id }) {
   return { ok: true, paquete: nuevo, juez };
 }
 
+// Lo que impide aprobar una declaración aunque se quiera aprobar «en rojo con nota» (Error 70 del log del 30-dic):
+// una renta con el impuesto pendiente no es un cero, es un dato que falta.
+export function motivoNoAprobar(d) {
+  if (esRenta(d.impuesto) && d.paquete?.extra?.tarifaPendiente)
+    return d.impuesto === "101"
+      ? "No se puede aprobar: el impuesto de este formulario 101 está pendiente. Falta la tabla de tramos del periodo (o la tarifa en Ajustes)."
+      : "No se puede aprobar: el impuesto de este formulario 103 está pendiente. Ponga en Ajustes la tarifa (0 si la entidad no está sujeta).";
+  return null;
+}
+
 export function ajustar({ db, id, ajustes, quien }) {
-  const permitidos = ["proporcion", "saldoAnterior", "tarifa", "pagosParciales", "retenciones"];
+  const permitidos = ["proporcion", "saldoAnterior", "tarifa", "pagosParciales", "retenciones", "creditos"];
   const limpio = {};
   for (const k of permitidos) if (k in (ajustes || {})) {
     const v = ajustes[k];
@@ -194,6 +205,12 @@ export function guardarFicha({ db, companiaId, datos, quien, companias = [] }) {
     const v = String(d.formulario_renta ?? "").trim();
     if (v && !RENTA.includes(v)) return { error: "formulario_renta: 101 (persona física), 102 (sociedad), 103 (persona pública) o vacío para automático." };
     limpio.particularidades = { ...partic(), formularioRenta: v || null };
+  }
+  // Mes de cierre del ejercicio fiscal del cliente (Error 75 del log del 30-dic): 1–12; vacío = lo que diga Odoo (o diciembre).
+  if ("cierre_fiscal" in d) {
+    const v = String(d.cierre_fiscal ?? "").trim(), n = Number(v);
+    if (v && !(Number.isInteger(n) && n >= 1 && n <= 12)) return { error: "cierre_fiscal: el mes en que cierra el ejercicio, de 1 a 12 (9 = setiembre), o vacío para tomarlo de Odoo." };
+    limpio.particularidades = { ...partic(), cierreFiscal: v ? n : null };
   }
   if ("excluida" in d) {
     const v = d.excluida, txt = String(v ?? "").trim(), no = v === false || v == null || /^(no|n|false|0)$/i.test(txt) || txt === "";
@@ -390,6 +407,7 @@ export function resumen(d) {
     desactualizada: Boolean(d.desactualizada), carga: d.carga ? { fecha: d.carga.fecha, diferencias: d.carga.diferencias.length, difPrellenado: d.carga.difPrellenado ? d.carga.difPrellenado.length : null, borradorGuardado: d.carga.borradorGuardado } : null,
     decidio: d.decidio, nota: d.nota, numero: d.numero_presentacion, presentadaEn: d.presentada_en, notificadaEn: d.notificada_en, actualizadaEn: d.actualizado_en || d.creado_en, decididoEn: d.decidido_en, creadoEn: d.creado_en,
     fuente: d.paquete.extra?.fuente || "odoo", nombreOvi: d.paquete.extra?.ficha?.nombreOvi || null, factor: d.paquete.totales.proporcion ?? null, tipoFactor: d.paquete.totales.tipoFactor || null, presentacion: d.presentacion || null,
+    noAprobar: motivoNoAprobar(d), informativa: d.impuesto === "270",
     tipo: d.tipo || "original", ...(d.tipo === "rectificativa" ? { rectificaId: d.rectifica_id, motivo: d.motivo, autorizaciones: (d.autorizaciones || []).map(a => ({ quien: a.quien, cuando: a.cuando, nota: a.nota })), autorizada: autorizada(d), autorizacionesNecesarias: AUTORIZACIONES_RECTIFICATIVA,
       rectifica: d.paquete.extra?.rectifica ? { numero: d.paquete.extra.rectifica.numero, presentadaEn: d.paquete.extra.rectifica.presentadaEn, totales: d.paquete.extra.rectifica.totales } : null } : {}) };
 }
@@ -404,7 +422,7 @@ export function flujo(lista, { juezIA = false, plugin = null, ultimaCorrida = nu
   const pluginOk = plugin && plugin.cuando && Date.now() - new Date(plugin.cuando).getTime() < 15 * 60e3;
   const paso = (id, titulo, quien, estado, detalle) => ({ id, titulo, quien, estado, detalle });
   return [
-    paso("preparar", "Preparar los paquetes desde Odoo", "agente Hacienda (automático, con los agentes del mes)", d150.length ? "hecho" : "pendiente", d150.length ? `${d150.length} declaraciones de IVA${ultimaCorrida ? ` · última corrida ${String(ultimaCorrida).slice(0, 16).replace("T", " ")}` : ""}` : "Pulse «Preparar ahora» o corra los agentes del mes"),
+    paso("preparar", "Preparar los paquetes desde Odoo", "agente Hacienda (automático, con los agentes del mes)", d150.length ? "hecho" : "pendiente", d150.length ? `${d150.length} declaraciones de IVA${ultimaCorrida ? ` · última corrida ${horaLocal(ultimaCorrida)} (hora de Costa Rica)` : ""}` : "Pulse «Preparar ahora» o corra los agentes del mes"),
     paso("juez", "Juez de reglas", "automático, en cada corrida", d150.length ? "hecho" : "pendiente", d150.length ? `${sem("verde")} en verde, ${sem("amarillo")} en amarillo, ${sem("rojo")} en rojo (el rojo frena)` : "—"),
     paso("ia", "Juez de IA", juezIA ? "automático al pedirlo por declaración (botón «Juez de IA»)" : "no disponible: falta CLAUDE_API_KEY", !juezIA ? "no-disponible" : conIA ? (conIA === d150.length ? "hecho" : "parcial") : "pendiente", juezIA ? `${conIA} de ${d150.length} con lectura de IA` : "—"),
     paso("revisar", "Revisión de cifras y ajustes (proporción, saldo anterior)", "contador, en la Oficina", n(d => d.ajustes && Object.keys(d.ajustes).length) ? "parcial" : "pendiente", `${n(d => d.ajustes && Object.keys(d.ajustes).length)} con ajustes guardados`),

@@ -231,6 +231,11 @@ test("API: estado, correr, casos, propuestas, correos, token", async () => {
     assert.equal(cx.claude.estado, "sin-configurar"); assert.equal(cx.correo.estado, "sin-configurar"); assert.equal(cx.plugin.estado, "sin-conexion");
     await fetch(base + "/api/estado", { headers: { Authorization: "Bearer secreto", "X-Plugin": "oficina-hacienda/0.8.0", "X-Quien": "plugin (prueba)" } });
     assert.equal((await get("/api/conexiones")).plugin.estado, "ok", "el plugin acaba de hablar: verde");
+    // Error 84 (log del 30-dic): la última conexión del plugin queda guardada en el ambiente (antes se perdía al reiniciar)
+    const visto = JSON.parse(readFileSync(join(raiz, "data", "plugin-visto.json"), "utf8"));
+    assert.equal(visto.version, "oficina-hacienda/0.8.0"); assert.equal(visto.quien, "plugin (prueba)");
+    await fetch(base + "/api/estado", { headers: { Authorization: "Bearer no-es-el-token", "X-Plugin": "oficina-hacienda/9.9.9" } });
+    assert.equal(JSON.parse(readFileSync(join(raiz, "data", "plugin-visto.json"), "utf8")).version, "oficina-hacienda/0.8.0", "una llamada que no entra no cuenta como conexión");
     assert.equal(e0.ultimas.recepcion, null);
     assert.equal(e0.escrituraPermitida, true);
 

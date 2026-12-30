@@ -9,7 +9,7 @@
 import { createHmac, createHash, timingSafeEqual, randomBytes } from "node:crypto";
 import { enviarCorreo } from "../mailer.js";
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, extname, normalize, sep } from "node:path";
 
 const TIPOS = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
@@ -417,6 +417,9 @@ export function crearApi(opciones) {
   ruta("POST", "/api/hacienda/:id/aprobar", (q, p, cuerpo, quien, ctx) => {
     const d = ctx.db.declaracion(Number(p.id));
     if (!d) return error(404, "No existe esa declaración.");
+    // Error 70 (log del 30-dic): una renta con el impuesto pendiente (sin tabla de tramos ni tarifa) no se aprueba, ni en rojo con nota
+    const freno = hacienda.motivoNoAprobar(d);
+    if (freno) return error(400, freno);
     if (d.juez?.semaforo === "rojo" && cuerpo.aunEnRojo !== true) return error(400, "Está en rojo: resuelva lo que marca el juez, o apruebe indicando aunEnRojo con una nota.");
     if (d.juez?.semaforo === "rojo" && !String(cuerpo.nota || "").trim()) return error(400, "Para aprobar en rojo hace falta una nota.");
     if (d.desactualizada) return error(409, "Las cifras cambiaron en la última corrida: actualice la declaración primero.");
@@ -941,6 +944,10 @@ export function crearApi(opciones) {
       // ¿Quién es? (1) token de servicio: contable sin nombre fijo; (2) sesión o token personal de una cuenta del directorio.
       const porToken = porBearer || (Boolean(token) && igual(cookie(req, nombreCookie), firmar(token)));
       // El plugin se identifica en cada llamada (X-Plugin: oficina-hacienda/0.2.0): la pestaña Hacienda lo muestra en verde.
+      // Error 84 (log del 30-dic): la última conexión del plugin se guarda en el ambiente; antes vivía solo en memoria y
+      // tras cada reinicio (cada despliegue) volvía a «nunca conectado».
+      if (ctx0.pluginVisto === undefined) { try { ctx0.pluginVisto = JSON.parse(readFileSync(join(ctx0.raiz, "data", "plugin-visto.json"), "utf8")); } catch { ctx0.pluginVisto = null; } }
+      const pluginAntes = ctx0.pluginVisto;
       if (req.headers["x-plugin"]) ctx0.pluginVisto = { cuando: new Date().toISOString(), version: String(req.headers["x-plugin"]).slice(0, 60), quien: String(req.headers["x-quien"] || "").slice(0, 120) };
       const sesionHash = hash(cookie(req, nombreSesion));
       const cuentaSesion = porTokenPersonal ? null : directorio.cuentaDeSesion(sesionHash);
@@ -956,6 +963,12 @@ export function crearApi(opciones) {
       if (porTokenPersonal && ctx0.pluginVisto && req.headers["x-plugin"]) ctx0.pluginVisto.quien = usuario.nombre ? `${usuario.nombre} <${usuario.correo}>` : usuario.correo;
       // Sin SERVICIO_TOKEN ni usuarios con contraseña, todo es contable (modo local de siempre).
       const autorizado = (!token && !conUsuarios) || porToken || Boolean(usuario);
+      if (req.headers["x-plugin"]) {
+        if (!autorizado) ctx0.pluginVisto = pluginAntes;       // una llamada que no entra no cuenta como conexión
+        else if (!ctx0.pluginGuardado || Date.now() - ctx0.pluginGuardado > 60e3 || pluginAntes?.version !== ctx0.pluginVisto.version) {
+          try { mkdirSync(join(ctx0.raiz, "data"), { recursive: true }); writeFileSync(join(ctx0.raiz, "data", "plugin-visto.json"), JSON.stringify(ctx0.pluginVisto)); ctx0.pluginGuardado = Date.now(); } catch { /* sin disco: sigue en memoria */ }
+        }
+      }
       if (!autorizado) {
         if (pathname.startsWith("/api/")) {
           const r = rutas.find(x => x.metodo === req.method && x.re.test(pathname));

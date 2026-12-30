@@ -1,0 +1,16 @@
+{
+  "nota": "Tramos del impuesto sobre las utilidades de personas físicas con actividades lucrativas (formulario 101), por periodo fiscal. Hacienda los actualiza cada año por decreto: al salir el decreto del periodo siguiente se agrega aquí su tabla. Sin la tabla de un periodo, la Oficina no calcula el impuesto de ese periodo y no deja aprobar la declaración hasta que el contador ponga la tarifa. «hasta» es el tope del tramo en colones de renta neta anual (null = sin tope); «tarifa», el porcentaje sobre el exceso del tramo anterior.",
+  "periodos": {
+    "2026": {
+      "fuente": "Decreto Ejecutivo 45333-H, La Gaceta 229 del 5 de diciembre de 2025 (rige del 1 de enero al 31 de diciembre de 2026)",
+      "fisicas": [
+        { "hasta": 6244000, "tarifa": 0 },
+        { "hasta": 8329000, "tarifa": 10 },
+        { "hasta": 10414000, "tarifa": 15 },
+        { "hasta": 20872000, "tarifa": 20 },
+        { "hasta": null, "tarifa": 25 }
+      ],
+      "creditos": { "hijo": 20520, "conyuge": 31080 }
+    }
+  }
+}

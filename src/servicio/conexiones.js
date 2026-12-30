@@ -2,6 +2,7 @@
 // compañías), la API de Claude (la clave responde), el correo (SMTP acepta la conexión) y el plugin de
 // Hacienda (habló hace poco). El Inicio las muestra como puntos verde / rojo / gris. Se prueban al pedirlo
 // y se guardan unos minutos; nunca en cada carga de pantalla.
+import { horaLocal } from "../lib/meses.js";
 const CACHE = new WeakMap();   // por inquilino (su base de datos es el objeto estable)
 const VIGENCIA_MS = 5 * 60e3;
 const PLUGIN_RECIENTE_MS = 15 * 60e3;
@@ -64,5 +65,5 @@ function estadoPlugin(ctx) {
   if (!v) return { estado: "sin-conexion", texto: "Nunca se ha conectado a esta Oficina" };
   const hace = Date.now() - new Date(v.cuando).getTime();
   if (hace <= PLUGIN_RECIENTE_MS) return { estado: "ok", texto: `Conectado hace ${Math.max(1, Math.round(hace / 60e3))} min como ${v.quien || "plugin"} (${v.version || "?"})`, visto: v };
-  return { estado: "aviso", texto: `Última conexión ${v.cuando.slice(0, 16).replace("T", " ")} como ${v.quien || "plugin"}`, visto: v };
+  return { estado: "aviso", texto: `Última conexión ${horaLocal(v.cuando)} (hora de Costa Rica) como ${v.quien || "plugin"}`, visto: v };
 }
