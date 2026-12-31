@@ -79,7 +79,7 @@ export function diagnosticar({ state, error }) {
       if (m) return { causa: c, detalle: c.detalle(m) };
     }
     const firma = texto.replace(/^Error de (proceso|validación):\s*/i, "").replace(/\d+/g, "#").replace(/\s+/g, " ").slice(0, 90);
-    return { causa: { id: `otra:${firma}`, titulo: firma, accion: "Causa no catalogada: revisar y agregarla a CAUSAS si se repite.", responsable: "Por definir", arreglo: "revisar", frente: "adentro", desconocida: true }, detalle: null };
+    return { causa: { id: `otra:${firma}`, titulo: firma, accion: "Causa que la Oficina todavía no reconoce: revise el mensaje y, si se repite, pida que se agregue al catálogo de causas.", responsable: "Por definir", arreglo: "revisar", frente: "adentro", desconocida: true }, detalle: null };
   }
   const c = SIN_TEXTO[state] || SIN_TEXTO.error;
   return { causa: c, detalle: null };

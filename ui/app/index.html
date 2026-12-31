@@ -204,6 +204,16 @@ button.b:disabled{opacity:1;background:var(--neutro-f);border-color:var(--borde2
 #hzTabla tr.detalle #hzDetalle{margin:6px 0 0;border-color:var(--sello)}
 #hzTabla tr.detalle{scroll-margin-top:48px}
 #hzDetalle .tw{max-height:none}
+.nf{display:none!important}
+.lim:not(.todo) tr.mas{display:none}
+.lim-nota{margin:6px 0 2px}
+.lim-nota .b{padding:2px 8px;margin-left:6px}
+.filtro-cia{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.filtro-cia input{min-width:240px}
+.tw.sin-filas table{display:none}
+.tw.sin-filas::after{content:"Ningún renglón de esa compañía en esta lista.";display:block;padding:6px 2px;color:var(--tinta-suave,#6B7C77);font-size:12.5px}
+.filtro-hz{position:sticky;top:var(--barra-h,0px);z-index:4}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .grupo-cli{border:1px solid var(--borde);border-radius:6px;padding:10px 12px;margin-bottom:10px}
 .grupo-cli .cab{margin-bottom:4px}
 .chip a{color:var(--tinta3);text-decoration:none;font-weight:700;margin-left:4px}
@@ -602,12 +612,38 @@ V.director = function(){
     }).join(""):'<div class="sub">Sin conversación todavía. El Director recuerda lo que hablen: al volver, la conversación sigue donde quedó.</div>')+'</div>'+
     '<form class="row" id="cf"><input id="ci" placeholder="Escriba la instrucción…" autocomplete="off"><button class="b" type="submit" id="cEnviar">Enviar</button>'+
     (S.chat.length?'<button class="b gh" type="button" id="cNueva">Nueva conversación</button>':"")+'</form></section>'+
-    '<section><h2>Conversaciones anteriores <span class="sub" style="font-weight:400">(se guardan '+S.retencionDias+' días; la oficina 2D usa la misma)</span></h2>'+
-    (S.conversaciones.length?tabla(["Cuándo","Tema",{t:"Turnos",n:1},""], S.conversaciones.map(function(c){
-      var actual = c.id===S.conversacion;
-      return [fecha(c.ultimo), esc(c.titulo||"(sin título)"), n(c.turnos), actual?'<span class="est ok">abierta</span>':'<button class="b gh" data-conv="'+c.id+'">Retomar</button>'];
-    })):'<div class="sub">Todavía no hay conversaciones guardadas.</div>')+'</section>';
+    '<section><h2>Conversaciones <span class="sub" style="font-weight:400">(se guardan '+S.retencionDias+' días desde la última vez que se usan; la oficina 2D usa la misma)</span></h2>'+
+    '<div class="fila"><input class="f" type="search" id="dvBuscar" placeholder="Buscar por nombre, tema o cliente…" aria-label="Buscar conversaciones" autocomplete="off" style="min-width:280px" value="'+esc(S.convBuscar||"")+'">'+
+    '<span class="sub" style="flex:1">Póngale nombre y tema (o cliente) a cada una con «Renombrar»: salen agrupadas por tema. Si la primera pregunta nombra a una compañía, el tema se pone solo.</span></div>'+
+    '<div id="dvLista">'+conversacionesHtml()+'</div></section>';
 };
+// Error 66 (log del 30-dic): conversaciones con el nombre que les pone la persona, agrupadas por tema o cliente y con buscador.
+function conversacionesHtml(){
+  if (!S.conversaciones.length) return '<div class="sub">Todavía no hay conversaciones guardadas.</div>';
+  var q=(S.convBuscar||"").trim(), SIN="Sin tema";
+  var lista=S.conversaciones.filter(function(c){ return !q || coincide((c.titulo||"")+" "+(c.grupo||""), q); });
+  if (!lista.length) return '<div class="sub">Ninguna conversación con «'+esc(q)+'».</div>';
+  var grupos={}, orden=[]; lista.forEach(function(c){ var g=c.grupo||SIN; if(!grupos[g]){ grupos[g]=[]; orden.push(g); } grupos[g].push(c); });
+  orden.sort(function(x,y){ return ((x===SIN)-(y===SIN)) || sinTildes(x).localeCompare(sinTildes(y)); });
+  var temas={}; S.conversaciones.forEach(function(c){ if(c.grupo) temas[c.grupo]=1; }); (S.companias||[]).forEach(function(c){ temas[c.name]=1; });
+  return '<datalist id="dvTemas">'+Object.keys(temas).sort().map(function(t){ return '<option value="'+esc(t)+'">'; }).join("")+'</datalist>'+
+    orden.map(function(g){ return '<div class="grupo-cli"><div class="cab fila"><h3 style="margin:0;font-size:14px">'+esc(g)+'</h3><span class="sub">'+n(grupos[g].length)+' conversaci'+(grupos[g].length===1?'ón':'ones')+'</span></div>'+
+      tabla(["Última vez","Nombre",{t:"Turnos",n:1},""], grupos[g].map(function(c){
+        var actual=c.id===S.conversacion, edita=String(S.convEdit)===String(c.id);
+        var nombre = edita
+          ? '<form class="fila" data-conv-form="'+c.id+'" style="margin:0"><input class="f" name="titulo" maxlength="80" required aria-label="Nombre de la conversación" style="flex:2;min-width:200px" value="'+esc(c.titulo||"")+'">'+
+            '<input class="f" name="grupo" maxlength="80" list="dvTemas" placeholder="tema o cliente (opcional)" aria-label="Tema o cliente" style="flex:1;min-width:160px" value="'+esc(c.grupo||"")+'">'+
+            '<button class="b" type="submit">Guardar</button><button class="b gh" type="button" data-conv-cancelar="1">Cancelar</button></form>'
+          : esc(c.titulo||"(sin nombre)")+(c.nombrada?'':' <span class="sub" title="Nombre tomado de la primera pregunta">· automático</span>');
+        return [fecha(c.ultimo), nombre, n(c.turnos), (actual?'<span class="est ok">abierta</span> ':'<button class="b gh" data-conv="'+c.id+'">Retomar</button> ')+(edita?'':'<button class="b gh" data-conv-nombrar="'+c.id+'">Renombrar</button>')];
+      }))+'</div>'; }).join("");
+}
+function pintarConversaciones(){ var el=$("#dvLista"); if(el) el.innerHTML=conversacionesHtml(); var f=document.querySelector("#dvLista form[data-conv-form] input[name=titulo]"); if(f){ f.focus(); f.select(); } }
+document.addEventListener("input", function(ev){ if(ev.target.id!=="dvBuscar") return; S.convBuscar=ev.target.value; S.convEdit=null; pintarConversaciones(); });
+document.addEventListener("submit", function(ev){ var id=ev.target.dataset&&ev.target.dataset.convForm; if(!id) return; ev.preventDefault();
+  var f=ev.target; api("/api/director/"+id+"/nombre", { titulo:f.titulo.value, grupo:f.grupo.value }).then(function(c){
+    S.conversaciones.forEach(function(x){ if(String(x.id)===String(id)){ x.titulo=c.titulo; x.grupo=c.grupo; x.nombrada=c.nombrada; } });
+    S.convEdit=null; pintarConversaciones(); msg("Conversación guardada como «"+c.titulo+"»"+(c.grupo?" en "+c.grupo:"")+"."); }).catch(function(e){ msg(e.message,true); }); });
 function chatDe(resumen){
   var out=[]; (resumen||[]).forEach(function(t){ out.push({w:"me", t:t.pregunta, cuando:t.cuando}); out.push({w:"dir", t:t.respuesta, pasos:t.pasos}); }); return out;
 }
@@ -702,14 +738,15 @@ var HALLAZGOS = [
   { id:"cierre", titulo:"Cierre — cuentas puente e IVA del mes", ayuda:"Salarios, CCSS, IVA, retenciones y transitorias que no quedaron liquidados (lo más viejo que el plazo), y el IVA del mes por compañía: débito, crédito, neto, IVA en cuentas equivocadas y facturas en borrador." },
   { id:"estados", titulo:"Estados financieros — balance y resultados", ayuda:"Balance de situación y estado de resultados de cada compañía al cierre del mes, con los últimos meses. Pulse «ver» para el detalle e «Imprimir» para entregarlo." },
   { id:"cambiario", titulo:"Diferencial cambiario — saldos en dólares", ayuda:"Revalúa a fin de mes los bancos en dólares y los documentos abiertos de clientes y proveedores con el tipo de cambio de Odoo, y propone el asiento (se revierte solo el día 1). Los asientos quedan en Aprobaciones." },
-  { id:"cartera", titulo:"Cartera — antigüedad de cobros y pagos", ayuda:"Cuánto se debe a cada compañía y cuánto debe, por tramos de vencimiento; clientes con facturas vencidas y pagos que vencen pronto. Redacta un recordatorio de cobro por cliente (en nombre de la compañía) que queda en Correos para aprobar." },
+  { id:"cartera", titulo:"Cartera — antigüedad de cobros y pagos", ayuda:"Cuánto se debe a cada compañía y cuánto debe, por tramos de vencimiento; clientes con facturas vencidas y pagos que vencen pronto. Los recordatorios de cobro a los deudores de cada cliente están apagados mientras la firma no cobre por cuenta de sus clientes; si se activan, se redacta uno por cliente y queda en Correos para aprobar." },
   { id:"controles", titulo:"Controles de cierre de la firma (B3)", ayuda:"Candados del periodo por compañía (la fecha de bloqueo que se pone al entregar), asientos de meses ya entregados creados o modificados después (arrastre retroactivo), salarios por pagar con saldo al cierre, cobros y pagos sin contacto, y cuentas de resultados que se mueven más de 15 % contra su promedio de 18 meses. Los candados se ponen en Odoo; lo demás se corrige en su pestaña." },
   { id:"datos", titulo:"Calidad de datos — contactos", ayuda:"Cédulas repetidas en la misma compañía (frenan el buzón), posibles duplicados por nombre, cédulas inválidas, terceros con documentos y sin cédula, clientes facturados sin correo. Se corrige en Odoo; el agente dice qué contacto conservar al fusionar." },
   { id:"extractos", titulo:"Extractos — banco contra libros", ayuda:"Por cada cuenta con extractos subidos (pestaña Extractos): cuántos movimientos están en libros, cuáles tienen asiento propuesto y cuáles faltan; el saldo del banco contra el de libros y lo que queda sin explicar. Cobros y pagos sin registrar, con la factura que calza." },
   { id:"documentos", titulo:"Documentos — notas de crédito y consecutivos", ayuda:"Notas de crédito que no están ligadas a la factura que corrigen (con el vínculo propuesto) y huecos en los consecutivos de venta." }
 ];
 V.hallazgos = function(){
-  return HALLAZGOS.map(function(h){ return '<section><h2>'+esc(h.titulo)+'</h2><div class="fila"><div class="sub" style="flex:1">'+esc(h.ayuda)+'</div><button class="b gh" data-correr="'+h.id+'">Correr ahora</button></div><div id="hz-'+h.id+'">Cargando…</div></section>'; }).join("");
+  return '<section class="filtro-hz"><div class="fila"><b>Hallazgos</b>'+filtroCia("hallazgos")+'<span class="sub" style="flex:1">Deja a la vista solo los renglones de esa compañía en todas las listas de abajo. Acepta parte del nombre, sin tildes.</span></div></section>'+
+    HALLAZGOS.map(function(h){ return '<section><h2>'+esc(h.titulo)+'</h2><div class="fila"><div class="sub" style="flex:1">'+esc(h.ayuda)+'</div><button class="b gh" data-correr="'+h.id+'">Correr ahora</button></div><div id="hz-'+h.id+'">Cargando…</div></section>'; }).join("");
 };
 function cargarHallazgos(){ HALLAZGOS.forEach(function(h){ api("/api/hallazgos/"+h.id).then(function(r){ pintarHallazgo(h.id, r); }).catch(function(e){ var el=$("#hz-"+h.id); if(el) el.innerHTML='<div class="sub">'+esc(e.message)+'</div>'; }); }); }
 var ARREGLO = { "configuración":"configuración", emisor:"reclamo al emisor", datos:"datos", ninguno:"nada que corregir", reproceso:"reprocesar", revisar:"revisar" };
@@ -720,19 +757,19 @@ function pintarHallazgo(id, r){
   if(!r || !r.corrida){ el.innerHTML=fallo+'<div class="sub">'+(fallo?"Sin resultados todavía.":"Todavía no ha corrido. Pulse «Correr ahora».")+'</div>'; return; }
   var h = fallo+'<div class="sub" style="margin-bottom:6px">Última corrida buena: '+fecha(r.fin||r.corrida)+(fallo?' (lo de abajo es de esa corrida)':'')+'</div>'+(r.alertas||[]).map(alerta).join("");
   if (id==="diagnostico") h += tabla(["Causa",{t:"Correos",n:1},"Compañías","Qué hacer","Quién",""], (r.causas||[]).map(function(c){
-    return ['<b>'+esc(c.titulo)+'</b>'+(c.pendientes&&c.pendientes.length?'<details><summary class="sub" style="cursor:pointer">'+c.pendientes.length+' pendientes concretos</summary><div class="sub">'+c.pendientes.slice(0,20).map(function(p){ return esc(p.compania)+' — '+esc(p.detalle)+' ('+p.correos+')'; }).join("<br>")+'</div></details>':""),
-      n(c.correos), '<span class="sub">'+c.companias.slice(0,3).map(function(x){ return esc(x.compania)+' ('+x.correos+')'; }).join("<br>")+(c.companias.length>3?'<br>+'+(c.companias.length-3)+' más':"")+'</span>',
+    return ['<b>'+esc(c.titulo)+'</b>'+(c.pendientes&&c.pendientes.length?'<details><summary class="sub" style="cursor:pointer">'+c.pendientes.length+' pendientes concretos</summary><div class="sub">'+c.pendientes.map(function(p){ return esc(p.compania)+' — '+esc(p.detalle)+' ('+p.correos+')'; }).join("<br>")+'</div></details>':""),
+      n(c.correos), '<span class="sub">'+c.companias.slice(0,3).map(function(x){ return esc(x.compania)+' ('+x.correos+')'; }).join("<br>")+(c.companias.length>3?'<br><details><summary style="cursor:pointer">+'+(c.companias.length-3)+' más</summary>'+c.companias.slice(3).map(function(x){ return esc(x.compania)+' ('+x.correos+')'; }).join("<br>")+'</details>':"")+'</span>',
       '<span class="sub">'+esc(c.accion)+'</span>', '<span class="sub">'+esc(c.responsable)+'</span>',
       '<span class="est '+(c.arreglo==="emisor"?"alto":c.arreglo==="ninguno"?"neutro":"ok")+'">'+esc(ARREGLO[c.arreglo]||c.arreglo)+'</span>']; }));
   if (id==="recurrentes"){
-    h += '<h3 style="margin:12px 0 6px;font-size:13px">Sin factura en '+esc(r.mes)+'</h3>'+((r.faltantes||[]).length?tabla(["Compañía","Proveedor",{t:"Monto típico",n:1},"Última factura",""], r.faltantes.map(function(f){
+    h += '<h3 style="margin:12px 0 6px;font-size:13px">Sin factura en '+esc(r.mes)+'</h3>'+((r.faltantes||[]).length?tabla(["Compañía","Proveedor",{t:"Monto típico",n:1},"Última factura",""], tope(r.faltantes,150,(r.cuantos||{}).faltantes).map(function(f){
       return [esc(f.compania), esc(f.proveedor)+(f.servicioPublico?' <span class="est alto">servicio</span>':""), n(Math.round(f.montoTipico)), esc(f.ultimoMes),
         '<button class="b gh" data-no-recurrente="'+f.proveedorId+'" data-cia="'+f.companiaId+'" data-prov="'+esc(f.proveedor)+'" data-compania="'+esc(f.compania)+'" title="Deja de vigilar a este proveedor en esta compañía (queda en la auditoría)">No es recurrente</button>']; })):'<div class="sub">Ninguno.</div>');
     if ((r.frecuentes||[]).length) h += '<details style="margin:10px 0"><summary class="sub" style="cursor:pointer">Compras frecuentes que no son un servicio mensual ('+n((r.cuantos&&r.cuantos.frecuentes)||r.frecuentes.length)+'): supermercados, restaurantes, comercios. No se les reclama factura.</summary>'+
-      tabla(["Compañía","Proveedor",{t:"Compras por mes",n:1},{t:"Monto típico",n:1}], r.frecuentes.map(function(f){ return [esc(f.compania), esc(f.proveedor), n(f.documentosPorMes), n(Math.round(f.montoTipico))]; }))+'</details>';
-    h += '<h3 style="margin:12px 0 6px;font-size:13px">Montos fuera de lo normal</h3>'+((r.desvios||[]).length?tabla(["Compañía","Proveedor",{t:"Este mes",n:1},{t:"Típico",n:1},{t:"Desvío",n:1}], r.desvios.map(function(d){
+      tabla(["Compañía","Proveedor",{t:"Compras por mes",n:1},{t:"Monto típico",n:1}], tope(r.frecuentes,150,(r.cuantos||{}).frecuentes).map(function(f){ return [esc(f.compania), esc(f.proveedor), n(f.documentosPorMes), n(Math.round(f.montoTipico))]; }))+'</details>';
+    h += '<h3 style="margin:12px 0 6px;font-size:13px">Montos fuera de lo normal</h3>'+((r.desvios||[]).length?tabla(["Compañía","Proveedor",{t:"Este mes",n:1},{t:"Típico",n:1},{t:"Desvío",n:1}], tope(r.desvios,150,(r.cuantos||{}).desvios).map(function(d){
       return [esc(d.compania), esc(d.proveedor), n(Math.round(d.monto)), n(Math.round(d.montoTipico)), (d.desvioPct>0?"+":"")+d.desvioPct+" %"]; })):'<div class="sub">Ninguno.</div>');
-    h += '<h3 style="margin:12px 0 6px;font-size:13px">Gasto registrado dos veces en '+esc(r.mes)+' (con la factura y con el pago)</h3>'+((r.duplicados||[]).length?tabla(["Compañía","Proveedor",{t:"En facturas",n:1},{t:"En otros asientos",n:1},{t:"De más",n:1},"Dónde"], r.duplicados.map(function(d){
+    h += '<h3 style="margin:12px 0 6px;font-size:13px">Gasto registrado dos veces en '+esc(r.mes)+' (con la factura y con el pago)</h3>'+((r.duplicados||[]).length?tabla(["Compañía","Proveedor",{t:"En facturas",n:1},{t:"En otros asientos",n:1},{t:"De más",n:1},"Dónde"], tope(r.duplicados,150,(r.cuantos||{}).duplicados).map(function(d){
       return [esc(d.compania), esc(d.proveedor)+(d.servicioPublico?' <span class="est alto">servicio</span>':""), mon(d.enFacturas), mon(d.enAsientos), '<b>'+mon(d.duplicado)+'</b>', '<span class="sub mono">'+esc(d.facturas.join(", "))+' · '+esc(d.asientos.join(", "))+'</span><div class="sub">'+esc(d.cuentas.join(", "))+'</div>']; })):'<div class="sub">Ninguno.</div>');
   }
   if (id==="bancos") h += '<div class="sub" style="margin:6px 0">Se espera conciliado hasta <b>'+esc(r.esperadoHasta||"—")+'</b>.</div>'+tabla(["Compañía","Cuenta","Estado","Conciliada hasta",{t:"Atraso",n:1},"Borradores",{t:"Pendientes",n:1}],
@@ -741,11 +778,11 @@ function pintarHallazgo(id, r){
         '<span class="sub">'+c.borradores.map(function(b){ return esc(b.nombre); }).slice(0,3).join("<br>")+'</span>', n(c.partidasPendientes)]; }));
   if (id==="documentos"){
     var EST = { "ligable":["original encontrado","ok"], "original-no-esta":["original no registrado","alto"], "sin-referencia":["sin referencia","critico"] };
-    h += '<h3 style="margin:12px 0 6px;font-size:13px">Notas de crédito sin ligar</h3>'+(!(r.notas||[]).length?'<div class="sub">Ninguna.</div>':tabla(["Compañía","Nota","Contraparte","Estado","Factura original","Motivo"], (r.notas||[]).map(function(x){ var e=EST[x.estado]||[x.estado,"neutro"];
+    h += '<h3 style="margin:12px 0 6px;font-size:13px">Notas de crédito sin ligar</h3>'+(!(r.notas||[]).length?'<div class="sub">Ninguna.</div>':tabla(["Compañía","Nota","Contraparte","Estado","Factura original","Motivo"], tope(r.notas||[],200,(r.cuantos||{}).notas).map(function(x){ var e=EST[x.estado]||[x.estado,"neutro"];
       return [esc(x.compania)+'<div class="sub">'+esc(x.tipo)+'</div>', esc(x.nota||("#"+x.id))+'<div class="sub">'+esc(x.fecha||"")+' · '+n(x.monto)+'</div>', esc(x.contraparte||"—"), '<span class="est '+e[1]+'">'+esc(e[0])+'</span>',
         x.original?esc(x.original)+'<div class="sub">por '+esc(x.encontradaPor)+(x.montoMayor?' · ⚠ la nota supera a la factura':"")+'</div>':'<span class="sub mono">'+esc(x.referencia?String(x.referencia).slice(-20):"—")+'</span>',
         '<span class="sub">'+esc(x.motivo||"")+(x.razon?' — '+esc(x.razon):"")+'</span>']; })));
-    h += '<h3 style="margin:12px 0 6px;font-size:13px">Consecutivos de venta con huecos</h3>'+((r.consecutivos||[]).length?tabla(["Compañía","Serie",{t:"Emitidos",n:1},{t:"Faltan",n:1},"Números que faltan"], r.consecutivos.map(function(c){
+    h += '<h3 style="margin:12px 0 6px;font-size:13px">Consecutivos de venta con huecos</h3>'+((r.consecutivos||[]).length?tabla(["Compañía","Serie",{t:"Emitidos",n:1},{t:"Faltan",n:1},"Números que faltan"], tope(r.consecutivos,200,(r.cuantos||{}).consecutivos).map(function(c){
       return [esc(c.compania), esc(c.tipo)+'<div class="sub mono">'+esc(c.sucursal)+'-'+esc(c.terminal)+'</div>', n(c.emitidos), n(c.faltantes), '<span class="sub mono">'+esc(c.rangos.join(", "))+(c.saltos&&c.saltos.length?'<br>'+c.saltos.length+' saltos grandes (serie que empezó en otro sistema)':"")+'</span>']; })):'<div class="sub">Sin huecos.</div>');
   }
   if (id==="cierre") h += pintarCierre(r);
@@ -754,67 +791,68 @@ function pintarHallazgo(id, r){
   if (id==="controles"){
     var t=r.totales||{};
     h += '<div class="sub" style="margin:6px 0">Mes '+esc(r.mes)+' · corte de entrega: día '+n(t.diaEntrega)+' del mes siguiente (o la fecha real del cierre en la Oficina) · '+n(t.mesesRevisados)+' meses hacia atrás.</div>';
-    if ((r.retroactivos||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Asientos de meses entregados tocados después de la entrega</h3>'+tabla(["Compañía","Mes",{t:"Asientos",n:1},{t:"Creados tarde",n:1},{t:"Modificados",n:1},"Corte","Última modificación","Ejemplos"], r.retroactivos.slice(0,120).map(function(g){
+    if ((r.retroactivos||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Asientos de meses entregados tocados después de la entrega</h3>'+tabla(["Compañía","Mes",{t:"Asientos",n:1},{t:"Creados tarde",n:1},{t:"Modificados",n:1},"Corte","Última modificación","Ejemplos"], tope(r.retroactivos,120).map(function(g){
       return [esc(g.compania), esc(g.mes), n(g.asientos), n(g.creadosTarde), n(g.modificadosTarde), '<span class="sub">'+esc(g.corte)+(g.corteReal?' <span class="est ok">cierre real</span>':'')+'</span>', '<span class="sub">'+esc(g.ultimaModificacion||"")+'</span>',
         '<details><summary class="sub" style="cursor:pointer">ver</summary><div class="sub">'+(g.ejemplos||[]).map(function(e){ return esc(e.asiento)+' ('+esc(e.fecha)+') creado '+esc(e.creado)+', modificado '+esc(e.modificado)+(e.por?' por '+esc(e.por):'')+' · '+mon(e.monto); }).join("<br>")+'</div></details>']; }));
     var cand=(r.candados||[]).filter(function(c){ return c.estado!=="al-dia"; });
     if (cand.length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Candados por poner</h3>'+tabla(["Compañía","Candado hoy","Debería estar al","Al cerrar "+esc(r.mes)],
       cand.map(function(c){ return [esc(c.compania), c.candado?'<span class="mono">'+esc(c.candado)+'</span> <span class="est alto">atrasado</span>':'<span class="est critico">sin candado</span>', esc(c.esperado), esc(c.alCerrar)]; }));
     if ((r.salarios||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Salarios por pagar con saldo al cierre</h3>'+tabla(["Compañía","Cuenta",{t:"Saldo",n:1}], r.salarios.map(function(x){ return [esc(x.compania), esc(x.cuenta), mon(x.saldo)]; }));
-    if ((r.variaciones||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Cuentas de resultados fuera de lo normal (±15 % contra 18 meses)</h3>'+tabla(["Compañía","Cuenta",{t:"Este mes",n:1},{t:"Promedio",n:1},{t:"Variación",n:1}], r.variaciones.slice(0,150).map(function(v){
+    if ((r.variaciones||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Cuentas de resultados fuera de lo normal (±15 % contra 18 meses)</h3>'+tabla(["Compañía","Cuenta",{t:"Este mes",n:1},{t:"Promedio",n:1},{t:"Variación",n:1}], tope(r.variaciones,150).map(function(v){
       return [esc(v.compania), esc(v.cuenta), mon(v.actual), mon(v.promedio), '<b>'+(v.variacionPct>0?"+":"")+v.variacionPct+' %</b>']; }));
     if ((r.ventasSinCosto||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Ventas sin costo de ventas (compañías con inventario)</h3>'+tabla(["Compañía",{t:"Ventas del mes",n:1},{t:"Costo de ventas",n:1},{t:"Inventario en el mes",n:1},{t:"Saldo inventario",n:1}], r.ventasSinCosto.map(function(x){
       return [esc(x.compania), mon(x.ventas), mon(x.costo), (x.inventarioSube?'<span class="est alto">sube</span> ':'')+mon(x.inventarioMes), mon(x.inventarioSaldo)]; }));
     var cap=r.capitalizacion||{};
-    if (!cap.umbral) h += '<div class="sub" style="margin:10px 0">Criterio de capitalización: sin umbral definido. El contador lo fija en <span class="mono">CAPITALIZACION_UMBRAL</span> (colones) y cada mes se revisan las compras a gasto por encima, a activo por debajo y las que quedan cerca (±'+n(cap.margen||20)+' %), que se consultan.</div>';
+    if (!cap.umbral) h += '<div class="sub" style="margin:10px 0">Criterio de capitalización: sin umbral definido. Falta que el contador diga desde qué monto (en colones) una compra es activo y no gasto; el administrador lo pone en la configuración de la Oficina y desde entonces cada mes se revisan las compras a gasto por encima, a activo por debajo y las que quedan cerca (±'+n(cap.margen||20)+' %), que se consultan.</div>';
     else if ((cap.items||[]).length){ var CASO={"gasto-sobre-umbral":["a gasto, supera el umbral: ¿activo?","alto"],"activo-bajo-umbral":["a activo, bajo el umbral: ¿gasto?","alto"],"cerca-del-umbral":["cerca del umbral: consultar","neutro"]};
-      h += '<h3 style="margin:12px 0 6px;font-size:13px">Criterio de capitalización (umbral '+mon(cap.umbral)+', ±'+n(cap.margen)+' % se consulta)</h3>'+tabla(["Compañía","Compra","Cuenta",{t:"Monto",n:1},"Caso"], cap.items.slice(0,150).map(function(i){ var c=CASO[i.caso]||[i.caso,"neutro"];
+      h += '<h3 style="margin:12px 0 6px;font-size:13px">Criterio de capitalización (umbral '+mon(cap.umbral)+', ±'+n(cap.margen)+' % se consulta)</h3>'+tabla(["Compañía","Compra","Cuenta",{t:"Monto",n:1},"Caso"], tope(cap.items,150).map(function(i){ var c=CASO[i.caso]||[i.caso,"neutro"];
         return [esc(i.compania), esc(i.proveedor||"")+'<div class="sub mono">'+esc(i.asiento)+' · '+esc(i.fecha)+(i.linea?' · '+esc(i.linea):"")+'</div>', esc(i.cuenta), mon(i.monto), '<span class="est '+c[1]+'">'+esc(c[0])+'</span>']; })); }
     else if (cap.umbral) h += '<div class="sub" style="margin:10px 0">Criterio de capitalización (umbral '+mon(cap.umbral)+'): ninguna compra del mes por revisar.</div>';
     if ((r.sinContacto||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n(t.sinContacto)+' apuntes de clientes o proveedores sin contacto</summary>'+tabla(["Compañía",{t:"Apuntes",n:1},{t:"Monto",n:1}], r.sinContacto.map(function(x){ return [esc(x.compania), n(x.lineas), mon(x.monto)]; }))+'</details>';
   }
   if (id==="datos"){
     var ctc=function(c){ return esc(c.nombre)+' <span class="sub mono">#'+c.id+'</span><div class="sub">'+esc(c.cedula||"sin cédula")+' · '+n(c.ventas)+' ventas · '+n(c.compras)+' compras</div>'; };
-    if ((r.duplicados||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Cédulas repetidas en la misma compañía</h3>'+tabla(["Compañía","Cédula","Contactos","Conservar"], r.duplicados.slice(0,80).map(function(d){
+    if ((r.duplicados||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Cédulas repetidas en la misma compañía</h3>'+tabla(["Compañía","Cédula","Contactos","Conservar"], tope(r.duplicados,80,(r.cuantos||{}).duplicados).map(function(d){
       var k=d.contactos.find(function(c){ return c.id===d.conservar; }); return [esc(d.compania), '<span class="mono">'+esc(d.cedula)+'</span>', d.contactos.map(ctc).join(""), '<b>'+esc(k?k.nombre:"")+'</b> <span class="sub mono">#'+d.conservar+'</span>']; }));
-    if ((r.sinCedula||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Con documentos y sin cédula</h3>'+tabla(["Compañía","Tercero","Rol"], r.sinCedula.slice(0,80).map(function(x){ return [esc(x.compania), ctc(x), esc(x.rol)]; }));
-    if ((r.cedulas||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+r.cedulas.length+' cédulas con formato inválido</summary>'+tabla(["Compañía","Tercero","Tipo","Problema"], r.cedulas.slice(0,150).map(function(x){ return [esc(x.compania), ctc(x), esc(x.tipo), '<span class="sub">'+esc(x.motivo)+'</span>']; }))+'</details>';
-    if ((r.sinCorreo||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+r.sinCorreo.length+' clientes facturados sin correo</summary>'+tabla(["Compañía","Cliente"], r.sinCorreo.slice(0,200).map(function(x){ return [esc(x.compania), ctc(x)]; }))+'</details>';
-    if ((r.parecidos||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+r.parecidos.length+' grupos con el mismo nombre y cédula distinta o vacía</summary>'+tabla(["Compañía","Contactos"], r.parecidos.slice(0,100).map(function(x){ return [esc(x.compania), x.contactos.map(ctc).join("")]; }))+'</details>';
+    if ((r.sinCedula||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Con documentos y sin cédula</h3>'+tabla(["Compañía","Tercero","Rol"], tope(r.sinCedula,80,(r.cuantos||{}).sinCedula).map(function(x){ return [esc(x.compania), ctc(x), esc(x.rol)]; }));
+    if ((r.cedulas||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n((r.cuantos||{}).cedulas||r.cedulas.length)+' cédulas con formato inválido</summary>'+tabla(["Compañía","Tercero","Tipo","Problema"], tope(r.cedulas,150,(r.cuantos||{}).cedulas).map(function(x){ return [esc(x.compania), ctc(x), esc(x.tipo), '<span class="sub">'+esc(x.motivo)+'</span>']; }))+'</details>';
+    if ((r.sinCorreo||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n((r.cuantos||{}).sinCorreo||r.sinCorreo.length)+' clientes facturados sin correo</summary>'+tabla(["Compañía","Cliente"], tope(r.sinCorreo,200,(r.cuantos||{}).sinCorreo).map(function(x){ return [esc(x.compania), ctc(x)]; }))+'</details>';
+    if ((r.parecidos||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n((r.cuantos||{}).parecidos||r.parecidos.length)+' grupos con el mismo nombre y cédula distinta o vacía</summary>'+tabla(["Compañía","Contactos"], tope(r.parecidos,100,(r.cuantos||{}).parecidos).map(function(x){ return [esc(x.compania), x.contactos.map(ctc).join("")]; }))+'</details>';
   }
   if (id==="cartera"){
-    var tr=r.tramos||[];
+    var tr=r.tramos||[], recOn = r.recordatoriosActivos!=null ? r.recordatoriosActivos : (r.recordatorios||[]).length>0;
     h += '<div class="sub" style="margin:6px 0">Corte al <b>'+esc(r.corte||"")+'</b>. Montos en colones.</div>';
     h += '<h3 style="margin:12px 0 6px;font-size:13px">Por cobrar</h3>'+tabla(["Compañía"].concat(tr.map(function(t){ return {t:t.titulo,n:1}; })).concat([{t:"Total",n:1}]),
       (r.companias||[]).filter(function(c){ return c.totalCobrar; }).map(function(c){ return [esc(c.compania)].concat(tr.map(function(t){ var v=c.cobrar[t.id]; return v?(t.id==="91-180"||t.id==="mas-180"?'<b style="color:var(--critico)">'+mon(v)+'</b>':mon(v)):'<span class="sub">—</span>'; })).concat(['<b>'+mon(c.totalCobrar)+'</b>']); }));
     h += '<h3 style="margin:12px 0 6px;font-size:13px">Por pagar</h3>'+tabla(["Compañía"].concat(tr.map(function(t){ return {t:t.titulo,n:1}; })).concat([{t:"Total",n:1}]),
       (r.companias||[]).filter(function(c){ return c.totalPagar; }).sort(function(a,b){ return b.vencidoPagar-a.vencidoPagar; }).map(function(c){ return [esc(c.compania)].concat(tr.map(function(t){ var v=c.pagar[t.id]; return v?mon(v):'<span class="sub">—</span>'; })).concat(['<b>'+mon(c.totalPagar)+'</b>']); }));
     if ((r.morosos||[]).length) h += '<h3 style="margin:12px 0 6px;font-size:13px">Clientes con facturas vencidas</h3>'+tabla(["Compañía","Cliente",{t:"Vencido",n:1},{t:"Facturas",n:1},{t:"Días (máx.)",n:1},"Recordatorio"],
-      r.morosos.slice(0,80).map(function(m){ var rec=(r.recordatorios||[]).find(function(x){ return x.companiaId===m.companiaId && x.partnerId===m.partnerId; });
-        return [esc(m.compania), esc(m.cliente), mon(m.vencido), n(m.documentos), n(m.maxDias), rec?'<span class="sub">en Correos → '+esc(rec.para)+'</span>':'<span class="est alto">sin correo</span>']; }));
-    if ((r.pagosProximos||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+r.pagosProximos.length+' facturas de proveedor que vencen pronto</summary>'+tabla(["Compañía","Proveedor","Factura","Vence",{t:"Saldo",n:1}],
-      r.pagosProximos.slice().sort(function(a,b){ return a.enDias-b.enDias; }).slice(0,80).map(function(p){ return [esc(p.compania), esc(p.proveedor), esc(p.numero), esc(p.vence)+' <span class="sub">('+(p.enDias?'en '+p.enDias+' días':'hoy')+')</span>', mon(p.saldo)]; }))+'</details>';
+      tope(r.morosos,80,(r.cuantos||{}).morosos).map(function(m){ var rec=(r.recordatorios||[]).find(function(x){ return x.companiaId===m.companiaId && x.partnerId===m.partnerId; });
+        return [esc(m.compania), esc(m.cliente), mon(m.vencido), n(m.documentos), n(m.maxDias), rec?'<span class="sub">en Correos → '+esc(rec.para)+'</span>':recOn?'<span class="est alto">sin correo</span>':'<span class="sub" title="La firma no cobra por cuenta de sus clientes: los recordatorios están apagados">no se envían</span>']; }));
+    if ((r.pagosProximos||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n((r.cuantos||{}).pagosProximos||r.pagosProximos.length)+' facturas de proveedor que vencen pronto</summary>'+tabla(["Compañía","Proveedor","Factura","Vence",{t:"Saldo",n:1}],
+      tope(r.pagosProximos.slice().sort(function(a,b){ return a.enDias-b.enDias; }),80,(r.cuantos||{}).pagosProximos).map(function(p){ return [esc(p.compania), esc(p.proveedor), esc(p.numero), esc(p.vence)+' <span class="sub">('+(p.enDias?'en '+p.enDias+' días':'hoy')+')</span>', mon(p.saldo)]; }))+'</details>';
   }
   if (id==="cambiario"){
     h += '<div class="sub" style="margin:6px 0">Revaluación al <b>'+esc(r.fecha||"")+'</b>, reversión el '+esc(r.reversa||"")+'.</div>'+((r.companias||[]).length?tabla(["Compañía","Tipo de cambio",{t:"Saldos",n:1},{t:"Ganancia",n:1},{t:"Pérdida",n:1},{t:"Neto",n:1},"Avisos"], r.companias.map(function(c){
       var av=[]; if(c.sinConfiguracion) av.push("sin cuentas o diario de diferencial"); if(c.sinTasa) av.push("sin tipo de cambio");
       return [esc(c.compania), '<span class="sub">'+Object.keys(c.monedas||{}).map(function(m){ return esc(m)+' '+c.monedas[m].tipoCambio+' ('+esc(c.monedas[m].fechaTasa)+')'; }).join("<br>")+'</span>',
         n(c.partidas), mon(c.ganancia), mon(c.perdida), '<b>'+mon(c.neto)+'</b>', '<span class="sub">'+esc(av.join(" · "))+'</span>']; })):'<div class="sub">Sin saldos en moneda extranjera.</div>');
-    if ((r.sinMoneda||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+r.sinMoneda.length+' cuentas con dólares sin moneda configurada (no se revalúan)</summary>'+tabla(["Compañía","Cuenta",{t:"Moneda extranjera",n:1},{t:"En libros",n:1}], r.sinMoneda.slice(0,60).map(function(x){ return [esc(x.compania), esc(x.cuenta), esc(x.moneda)+' '+mon(x.enMoneda), mon(x.libros)]; }))+'</details>';
+    if ((r.sinMoneda||[]).length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">'+n((r.cuantos||{}).sinMoneda||r.sinMoneda.length)+' cuentas con dólares sin moneda configurada (no se revalúan)</summary>'+tabla(["Compañía","Cuenta",{t:"Moneda extranjera",n:1},{t:"En libros",n:1}], tope(r.sinMoneda,60,(r.cuantos||{}).sinMoneda).map(function(x){ return [esc(x.compania), esc(x.cuenta), esc(x.moneda)+' '+mon(x.enMoneda), mon(x.libros)]; }))+'</details>';
   }
   el.innerHTML = h;
+  aplicarFiltroCia("hallazgos");
 }
 var PUENTE_EST = { "arrastra":["sin liquidar","alto"], "al-reves":["al revés","critico"], "con-saldo":["con saldo","alto"], "sin-registro":["sin asientos en el mes","neutro"], "ok":["al día","ok"] };
 function mon(x){ return x==null?"—":n(Math.round(x)); }
 function pintarCierre(r){
   var h = '<div class="sub" style="margin:6px 0">Mes revisado: <b>'+esc(r.mes)+'</b> · '+n(r.alDia||0)+' cuentas puente liquidadas al día.</div>';
   var cs = (r.cuentas||[]);
-  h += '<h3 style="margin:12px 0 6px;font-size:13px">Cuentas puente que no quedaron liquidadas</h3>'+(!cs.length?'<div class="sub">Ninguna.</div>':tabla(["Compañía","Cuenta","Estado",{t:"Saldo",n:1},{t:"Entró en el mes",n:1},{t:"Sin liquidar",n:1},{t:"Meses",n:1}], cs.map(function(c){
+  h += '<h3 style="margin:12px 0 6px;font-size:13px">Cuentas puente que no quedaron liquidadas</h3>'+(!cs.length?'<div class="sub">Ninguna.</div>':tabla(["Compañía","Cuenta","Estado",{t:"Saldo",n:1},{t:"Entró en el mes",n:1},{t:"Sin liquidar",n:1},{t:"Meses",n:1}], tope(cs,200,(r.cuantos||{}).cuentas).map(function(c){
     var e = c.saldoAFavor && c.estado==="arrastra" ? ["saldo a favor","neutro"] : (PUENTE_EST[c.estado]||[c.estado,"neutro"]);
     return [esc(c.compania), esc(c.cuenta)+(c.titulo!==c.cuenta||c.periodicidad===12?'<div class="sub">'+esc(c.titulo!==c.cuenta?c.titulo:"")+(c.periodicidad===12?" · plazo anual":"")+'</div>':""), '<span class="est '+e[1]+'">'+esc(e[0])+'</span>',
       mon(c.saldo), mon(c.entradasMes), c.estado==="arrastra"?'<b>'+mon(c.arrastre)+'</b>':"—", c.mesesSeguidos?n(c.mesesSeguidos):"—"]; })));
   var iv = (r.iva||[]);
-  h += '<h3 style="margin:14px 0 6px;font-size:13px">IVA de '+esc(r.mes)+' según los documentos publicados</h3>'+(!iv.length?'<div class="sub">Sin IVA en el mes.</div>':tabla(["Compañía",{t:"Débito (ventas)",n:1},{t:"Crédito (compras)",n:1},{t:"Neto",n:1},"Resultado",{t:"No acreditable",n:1},"Observaciones"], iv.map(function(i){
+  h += '<h3 style="margin:14px 0 6px;font-size:13px">IVA de '+esc(r.mes)+' según los documentos publicados</h3>'+(!iv.length?'<div class="sub">Sin IVA en el mes.</div>':tabla(["Compañía",{t:"Débito (ventas)",n:1},{t:"Crédito (compras)",n:1},{t:"Neto",n:1},"Resultado",{t:"No acreditable",n:1},"Observaciones"], tope(iv,200,(r.cuantos||{}).iva).map(function(i){
     var obs=[]; if(i.malUbicado) obs.push('IVA en cuenta equivocada: '+mon(i.malUbicado));
     if(i.borradores&&(i.borradores.compras||i.borradores.ventas)) obs.push((i.borradores.compras?i.borradores.compras+' compras':'')+(i.borradores.compras&&i.borradores.ventas?' y ':'')+(i.borradores.ventas?i.borradores.ventas+' ventas':'')+' en borrador (IVA '+mon(i.borradores.ivaCompras+i.borradores.ivaVentas)+')');
     if(i.declarado) obs.push('Reporte IVA: dif. débito '+mon(i.declarado.difDebito)+', crédito '+mon(i.declarado.difCredito));
@@ -953,7 +991,7 @@ function cargarExtractosFaltantes(){
     el.innerHTML='<div class="al'+(f.length?" alto":"")+'" role="note"><div class="t">'+(f.length?'Faltan estados de cuenta para verificar los pagos':'Los estados de cuenta del periodo están cargados')+'</div>'+
       '<div class="d">Para que cada pago pendiente se verifique contra el banco, tienen que estar cargados en <a href="#" data-ir="extractos">Extractos</a> <b>todos</b> los estados de cuenta del periodo (todas las cuentas de cada compañía, desde el mes del cierre). '+
       (j.sinOdoo?'No se pudo consultar en Odoo qué bancos tiene cada compañía.':f.length?'Faltan en '+n(new Set(f.map(function(x){ return x.companiaId; })).size)+' de '+n(j.companias)+' compañías con pagos por decidir:':'Las '+n(j.companias)+' compañías con pagos por decidir los tienen.')+'</div>'+
-      (f.length?'<details style="margin-top:6px"'+(f.length<=6?' open':'')+'><summary class="sub" style="cursor:pointer">Ver cuáles ('+n(f.length)+')</summary>'+tabla(["Compañía","Desde","Falta el extracto de"], f.slice(0,200).map(function(x){ return [esc(x.compania), esc(x.mes), x.sinBancos?'<span class="sub">no tiene diarios de banco en Odoo</span>':esc(x.bancos.join(", "))+(x.de&&x.bancos.length<x.de?' <span class="sub">('+x.bancos.length+' de '+x.de+' cuentas)</span>':'')]; }))+'</details>':'')+'</div>';
+      (f.length?'<details style="margin-top:6px"'+(f.length<=6?' open':'')+'><summary class="sub" style="cursor:pointer">Ver cuáles ('+n(f.length)+')</summary>'+tabla(["Compañía","Desde","Falta el extracto de"], tope(f,200).map(function(x){ return [esc(x.compania), esc(x.mes), x.sinBancos?'<span class="sub">no tiene diarios de banco en Odoo</span>':esc(x.bancos.join(", "))+(x.de&&x.bancos.length<x.de?' <span class="sub">('+x.bancos.length+' de '+x.de+' cuentas)</span>':'')]; }))+'</details>':'')+'</div>';
   }).catch(function(){ el.innerHTML=""; });
 }
 // Por qué quedó obsoleto uno viejo que no guardó su explicación (Error 56).
@@ -1240,7 +1278,7 @@ V.extractos = function(){
   return '<section><h2>Subir un extracto bancario</h2><div class="aviso">Los movimientos del banco que ya están en el <b>módulo de conciliación de TecnoDEM</b> se traen solos al emparejar (una fila por conciliación). Para una cuenta que no se concilia ahí, descargue del banco el estado de cuenta en <b>CSV, TXT o Excel (.xlsx)</b> y súbalo aquí eligiendo su cuenta. La app reconoce las columnas (fecha, descripción, débito y crédito o monto, saldo); si no, se indican a mano. Al importar, el agente <b>Extractos</b> compara cada movimiento con los libros: lo que falta y es <b>cargo bancario, intereses o transferencia entre cuentas propias</b> queda como asiento en <b>Aprobaciones → Asientos</b>; los <b>cobros y pagos</b> muestran la factura que calza. Nada se escribe en Odoo desde aquí.</div>'+
     '<div class="fila"><select id="exDiario" style="min-width:320px"><option value="">Cargando cuentas de banco…</option></select><input type="file" id="exArchivo" accept=".csv,.txt,.xlsx,text/csv,text/plain">'+
     '<button class="b gh" id="exVer">Ver cómo se lee</button></div><div id="exVista"></div></section>'+
-    '<section><h2>Extractos importados</h2><div class="fila"><span class="sub" style="flex:1">Movimientos por estado. «Emparejar ahora» vuelve a comparar todo con los libros (después de registrar algo en Odoo, por ejemplo).</span><button class="b gh" data-correr="extractos">Emparejar ahora</button></div><div id="exTabla">Cargando…</div><div id="exLineas"></div></section>'+
+    '<section><h2>Extractos importados</h2><div class="fila">'+filtroCia("extractos")+'<span class="sub" style="flex:1">Las cuentas de banco de cada cliente salen juntas. Movimientos por estado. «Emparejar ahora» vuelve a comparar todo con los libros (después de registrar algo en Odoo, por ejemplo).</span><button class="b gh" data-correr="extractos">Emparejar ahora</button></div><div id="exTabla">Cargando…</div><div id="exLineas"></div></section>'+
     '<section><h2>Revisar comprobantes (zip de PDF y XML)</h2><div class="aviso">Para los clientes que mandan sus facturas en un zip: suba el zip y la app dice de cada XML de Hacienda a qué compañía corresponde, si Hacienda lo aceptó y si <b>ya está en Odoo</b>, en el buzón sin registrar o <b>falta</b>. No carga nada en Odoo (eso espera a la confirmación de TecnoDEM) ni guarda el archivo.</div>'+
     '<div class="fila"><input type="file" id="cbArchivo" accept=".zip,.xml"><button class="b gh" id="cbRevisar">Revisar</button></div><div id="cbResultado"></div></section>';
 };
@@ -1259,11 +1297,20 @@ function pintarDiariosBanco(){ var s=$("#exDiario"); if(!s) return;
 function pintarExtractos(lista){
   var el=$("#exTabla"); if(!el) return;
   if(!lista.length){ el.innerHTML='<div class="sub">Todavía no se ha importado ningún extracto.</div>'; return; }
-  el.innerHTML = tabla(["Compañía","Banco","Periodo",{t:"Mov.",n:1},{t:"En libros",n:1},{t:"Con asiento",n:1},{t:"Pendientes",n:1},{t:"Saldo final",n:1},"Cuadra",""], lista.map(function(e){
-    return [esc(e.compania), esc(e.diario)+'<div class="sub">'+(e.formato==="tecnodem"?'TecnoDEM · ':'')+esc(e.archivo||"")+'</div>', '<span class="sub">'+esc(e.desde||"")+' a '+esc(e.hasta||"")+'</span>', n(e.movimientos)+(e.repetidos?'<div class="sub">'+n(e.repetidos)+' repetidos</div>':''),
+  // Error 86 (log del 30-dic): todas las cuentas de un cliente juntas (antes salían en el orden en que se subieron),
+  // con el nombre una sola vez y, al lado, cuántas cuentas y pendientes tiene.
+  var grupos={}; lista.forEach(function(e){ var k=e.compania||"(sin compañía)"; (grupos[k]=grupos[k]||[]).push(e); });
+  var orden=Object.keys(grupos).sort(function(a,b){ return sinTildes(a).localeCompare(sinTildes(b)); }), filas=[];
+  orden.forEach(function(k){ var g=grupos[k].slice().sort(function(a,b){ return String(a.diario||"").localeCompare(String(b.diario||"")) || String(b.hasta||"").localeCompare(String(a.hasta||"")); });
+    var cuentas={}, pend=0; g.forEach(function(e){ cuentas[e.diario]=1; pend+=Number(e.pendientes)||0; }); var nc=Object.keys(cuentas).length;
+    g.forEach(function(e, idx){ filas.push([
+      idx===0 ? '<b>'+esc(k)+'</b><div class="sub">'+n(nc)+' cuenta'+(nc===1?'':'s')+' de banco · '+n(g.length)+' extracto'+(g.length===1?'':'s')+(pend?' · <span style="color:var(--critico)">'+n(pend)+' pendiente'+(pend===1?'':'s')+'</span>':'')+'</div>' : '<span class="sr">'+esc(k)+'</span>',
+      esc(e.diario)+'<div class="sub">'+(e.formato==="tecnodem"?'TecnoDEM · ':'')+esc(e.archivo||"")+'</div>', '<span class="sub">'+esc(e.desde||"")+' a '+esc(e.hasta||"")+'</span>', n(e.movimientos)+(e.repetidos?'<div class="sub">'+n(e.repetidos)+' repetidos</div>':''),
       n(e.en_libros), n(e.con_asiento), e.pendientes?'<b style="color:var(--critico)">'+n(e.pendientes)+'</b>':'0', mon(e.saldo_final),
       e.cuadra==null?'<span class="sub">sin saldo</span>':e.cuadra?'<span class="est ok">sí</span>':'<span class="est critico">no</span>',
-      '<a href="#" data-ver-extracto="'+e.id+'">líneas</a> · <a href="#" data-anular-extracto="'+e.id+'">anular</a>']; }));
+      '<a href="#" data-ver-extracto="'+e.id+'">líneas</a> · <a href="#" data-anular-extracto="'+e.id+'">anular</a>']); }); });
+  el.innerHTML = tabla(["Compañía","Banco","Periodo",{t:"Mov.",n:1},{t:"En libros",n:1},{t:"Con asiento",n:1},{t:"Pendientes",n:1},{t:"Saldo final",n:1},"Cuadra",""], filas);
+  aplicarFiltroCia("extractos");
 }
 function opcionesEx(){ return { diarioId:Number($("#exDiario").value), archivo:S.exArchivo }; }
 function verExtracto(extra){
@@ -1331,9 +1378,9 @@ function pintarExtractosHz(r){
     return [esc(b.compania), esc(b.banco)+(b.moneda?' <span class="sub">'+esc(b.moneda)+'</span>':''), '<span class="sub">'+esc(b.desde)+' a '+esc(b.hasta)+'</span>', n(b.lineas), n(b.enLibros), n(b.propuestas+b.registradas), b.pendientes?'<b style="color:var(--critico)">'+n(b.pendientes)+'</b>':'0',
       b.saldoExtracto==null?'<span class="sub">—</span>':mon(b.saldoExtracto)+'<div class="sub">al '+esc(b.alDia)+'</div>', b.saldoLibros==null?'—':mon(b.saldoLibros),
       b.sinExplicar==null?'—':Math.abs(b.sinExplicar)>0.01?'<b style="color:var(--critico)">'+mon(b.sinExplicar)+'</b>':'<span class="est ok">0</span>']; }));
-  var mov=function(t,xs){ return xs.length?'<h3 style="margin:12px 0 6px;font-size:13px">'+t+'</h3>'+tabla(["Compañía","Banco","Fecha","Descripción",{t:"Monto",n:1},"Factura que calza"], xs.slice(0,80).map(function(c){
+  var mov=function(t,xs,cuantos){ return xs.length?'<h3 style="margin:12px 0 6px;font-size:13px">'+t+'</h3>'+tabla(["Compañía","Banco","Fecha","Descripción",{t:"Monto",n:1},"Factura que calza"], tope(xs,80,cuantos).map(function(c){
     return [esc(c.compania), esc(c.banco), esc(c.fecha), esc(c.descripcion), n(c.monto), c.candidatos.length?c.candidatos.map(function(f){ return esc(f.factura)+' <span class="sub">'+esc(f.tercero)+'</span>'; }).join("<br>"):'<span class="sub">ninguna: identificar</span>']; })):''; };
-  h += mov("Cobros sin registrar", r.cobros||[]) + mov("Pagos y salidas sin registrar", r.pagos||[]);
+  h += mov("Cobros sin registrar", r.cobros||[], (r.cuantos||{}).cobros) + mov("Pagos y salidas sin registrar", r.pagos||[], (r.cuantos||{}).pagos);
   var tr=(r.bancos||[]).filter(function(b){ return b.transito&&b.transito.length; });
   if(tr.length) h += '<details style="margin-top:10px"><summary class="sub" style="cursor:pointer">En libros y no en el banco (en tránsito)</summary>'+tabla(["Banco","Fecha","Asiento","Detalle",{t:"Monto",n:1}], [].concat.apply([], tr.map(function(b){ return b.transito.map(function(a){ return [esc(b.compania)+' — '+esc(b.banco), esc(a.fecha), esc(a.asiento||""), esc(a.detalle)+(a.tercero?' <span class="sub">'+esc(a.tercero)+'</span>':''), n(a.monto)]; }); })))+'</details>';
   return h;
@@ -1686,7 +1733,7 @@ function descargarLibroEeff(id){
 V.cierremes = function(){
   return '<section><h2>Cierre de mes por cliente</h2><div class="aviso">Junta lo que encontraron los agentes en su última corrida y lo que espera en Aprobaciones. Cada ítem pendiente se resuelve en su pestaña o se <b>da por bueno</b> con una nota (queda en la auditoría). Sin pendientes, el mes del cliente se <b>cierra</b> y queda una foto de la lista. Pase el cursor por el título de una columna o por un símbolo para ver qué es.</div>'+
     '<div class="leyenda" aria-label="Qué significa cada símbolo"><span><span class="est ok">✓</span> al día</span><span><span class="est alto">!</span> pendiente: hay algo por resolver</span><span><span class="est critico">?</span> sin datos: el agente no ha corrido para ese mes</span><span><span class="est neutro">–</span> no aplica a esta compañía</span><span><span class="est neutro">✓</span> dado por bueno por una persona, con nota</span></div>'+
-    '<div class="fila"><input class="f" type="month" id="cmMes" value="'+esc(S.cmMes||"")+'"><button class="b gh" id="cmVer">Ver</button>'+
+    '<div class="fila"><input class="f" type="month" id="cmMes" value="'+esc(S.cmMes||"")+'"><button class="b gh" id="cmVer">Ver</button>'+filtroCia("cierremes")+
     '<span style="flex:1"></span><button class="b gh" id="cmActualizar">Correr los agentes del mes</button></div><div id="cmTabla" class="fija1">Cargando…</div></section>';
 };
 function cargarCierreMes(){ var m=$("#cmMes"); api("/api/cierre-mes"+(m&&m.value?"?mes="+m.value:"")).then(function(r){ S.cm=r; S.cmMes=r.mes; if($("#cmMes")) $("#cmMes").value=r.mes; pintarCierreMes(r); if(S.cmCia) verCierreMes(S.cmCia); }).catch(function(e){ msg(e.message,true); }); }
@@ -1698,6 +1745,7 @@ function pintarCierreMes(r){
     var ec=EST_CM[c.estado]||[c.estado,"neutro"];
     return [esc(c.compania)].concat(celdas).concat(['<span class="est '+ec[1]+'">'+esc(ec[0])+'</span>'+(c.pendientes?'<div class="sub">'+c.pendientes+' pendientes</div>':''), '<a href="#" data-cm-cia="'+c.companiaId+'" aria-expanded="false">ver</a>']); }));
   el.innerHTML=h;
+  aplicarFiltroCia("cierremes");
 }
 // Error 62: el detalle se abre debajo del renglón del cliente, con su botón de cerrar (antes salía al final de la tabla).
 function cerrarDetalleMes(){ S.cmCia=null; var v=document.querySelector("#cmTabla tr.detalle"); if(v) v.remove(); [].forEach.call(document.querySelectorAll("#cmTabla a[data-cm-cia]"), function(a){ a.textContent="ver"; a.setAttribute("aria-expanded","false"); }); }
@@ -1747,10 +1795,46 @@ function pintarAuditoria(lista){
 function tile(k, v, s){ return '<div class="tile"><div class="k">'+esc(k)+'</div><div class="v">'+(v==null?"—":esc(n(v)))+'</div><div class="s">'+esc(s||"")+'</div></div>'; }
 var NIVELES = { alto:"Alto", critico:"Crítico", ok:"OK", info:"Aviso" };
 function alerta(a){ return '<div class="al '+esc(a.nivel)+'"><div class="t"><span class="est '+esc(a.nivel)+'">'+esc(NIVELES[a.nivel]||a.nivel)+'</span>'+esc(a.texto)+'</div>'+(a.detalle&&a.detalle.length?'<div class="d">'+a.detalle.slice(0,6).map(esc).join("<br>")+'</div>':"")+'</div>'; }
-function tabla(cab, filas){
-  return '<div class="tw"><table><thead><tr>'+cab.map(function(c){ var o=typeof c==="object"?c:{t:c}; return '<th'+(o.n?' class="n"':"")+(o.title?' title="'+esc(o.title)+'"':"")+'>'+(o.title?'<abbr title="'+esc(o.title)+'" style="text-decoration:none;cursor:help">'+esc(o.t)+'</abbr>':esc(o.t))+'</th>'; }).join("")+'</tr></thead><tbody>'+
-    filas.map(function(f){ return '<tr>'+f.map(function(c,i){ var o=typeof cab[i]==="object"?cab[i]:{}; var a=i===cab.length-1 && cab[i]===""; return '<td'+(o.n?' class="n"':(a?' class="a"':""))+'>'+c+'</td>'; }).join("")+'</tr>'; }).join("")+'</tbody></table></div>';
+// Error 79 (log del 30-dic): una lista larga se muestra por partes diciendo cuántas hay, con un botón para verlas todas.
+// tope(lista, n, total).map(f) devuelve las filas de siempre, marcadas; tabla() pone el aviso. «total» es lo que el
+// agente contó de verdad cuando la corrida guarda la lista recortada.
+function tope(lista, n, total){ return { map:function(f){ var filas=(lista||[]).map(f); filas.tope=n; filas.total=Math.max(Number(total)||0, filas.length); return filas; } }; }
+function notaTope(visibles, guardadas, total, todo){
+  if (!todo) return 'Mostrando '+n(visibles)+' de '+n(total)+'. <button type="button" class="b gh" data-lim-todo="1">Ver '+(guardadas<total?'las primeras '+n(guardadas):'las '+n(total))+'</button>';
+  return guardadas<total ? 'Mostrando '+n(guardadas)+' de '+n(total)+': la corrida guarda las primeras '+n(guardadas)+' de esta lista.' : 'Mostrando las '+n(total)+'.';
 }
+function verTodoTope(caja){ if(!caja || caja.classList.contains("todo")) return; caja.classList.add("todo"); var nota=caja.querySelector(".lim-nota"); if(nota) nota.innerHTML=notaTope(0, Number(caja.dataset.guardadas), Number(caja.dataset.total), true); }
+function tabla(cab, filas){
+  var corta = filas.tope && (filas.length>filas.tope || filas.total>filas.length);
+  if (corta) return '<div class="lim" data-guardadas="'+filas.length+'" data-total="'+filas.total+'">'+tablaSola(cab, filas, filas.tope)+'<div class="sub lim-nota" aria-live="polite">'+notaTope(Math.min(filas.tope, filas.length), filas.length, filas.total, filas.length<=filas.tope)+'</div></div>';
+  return tablaSola(cab, filas, 0);
+}
+function tablaSola(cab, filas, desde){
+  return '<div class="tw"><table><thead><tr>'+cab.map(function(c){ var o=typeof c==="object"?c:{t:c}; return '<th'+(o.n?' class="n"':"")+(o.title?' title="'+esc(o.title)+'"':"")+'>'+(o.title?'<abbr title="'+esc(o.title)+'" style="text-decoration:none;cursor:help">'+esc(o.t)+'</abbr>':esc(o.t))+'</th>'; }).join("")+'</tr></thead><tbody>'+
+    filas.map(function(f,k){ return '<tr'+(desde&&k>=desde?' class="mas"':'')+'>'+f.map(function(c,i){ var o=typeof cab[i]==="object"?cab[i]:{}; var a=i===cab.length-1 && cab[i]===""; return '<td'+(o.n?' class="n"':(a?' class="a"':""))+'>'+c+'</td>'; }).join("")+'</tr>'; }).join("")+'</tbody></table></div>';
+}
+
+// Errores 69 y 86 (log del 30-dic): filtro por compañía con búsqueda aproximada (sin tildes, por palabras sueltas) sobre
+// las tablas que tienen la columna «Compañía». Se aplica a lo que ya está pintado: no vuelve a pedir nada al servidor.
+var AMBITO_CIA = { hallazgos:"#main", cierremes:"#cmTabla", extractos:"#exTabla" };
+function filtroCia(ambito){ S.filtroCia=S.filtroCia||{};
+  return '<span class="filtro-cia"><input class="f" type="search" id="fc-'+ambito+'" data-filtro-cia="'+ambito+'" placeholder="Filtrar por compañía…" aria-label="Filtrar por compañía" autocomplete="off" value="'+esc(S.filtroCia[ambito]||"")+'"><span class="sub" id="fc-'+ambito+'-n" aria-live="polite"></span></span>'; }
+function aplicarFiltroCia(ambito){
+  var q=((S.filtroCia||{})[ambito]||"").trim(), raiz=document.querySelector(AMBITO_CIA[ambito]); if(!raiz) return;
+  if (q) [].forEach.call(raiz.querySelectorAll(".lim"), verTodoTope);      // al filtrar se busca en toda la lista, no solo en lo que estaba a la vista
+  var vistas=0, total=0;
+  [].forEach.call(raiz.querySelectorAll("table"), function(t){
+    var cab=t.tHead&&t.tHead.rows[0]?t.tHead.rows[0].cells:[], col=-1, i, enTabla=0, previa=true;
+    for(i=0;i<cab.length;i++) if(/^Compañías?$/.test(cab[i].textContent.trim())){ col=i; break; }
+    if (col<0 || !t.tBodies[0]) return;
+    [].forEach.call(t.tBodies[0].rows, function(tr){
+      if (tr.classList.contains("detalle")){ tr.classList.toggle("nf", !previa); return; }
+      total++; previa=!q || coincide(tr.cells[col]?tr.cells[col].textContent:"", q); tr.classList.toggle("nf", !previa); if(previa){ vistas++; enTabla++; } });
+    var tw=t.closest(".tw"); if(tw) tw.classList.toggle("sin-filas", !!q && !enTabla);
+  });
+  var cuenta=$("#fc-"+ambito+"-n"); if(cuenta) cuenta.textContent = q ? n(vistas)+" de "+n(total)+" renglones" : "";
+}
+document.addEventListener("input", function(ev){ var a=ev.target.dataset&&ev.target.dataset.filtroCia; if(!a) return; S.filtroCia=S.filtroCia||{}; S.filtroCia[a]=ev.target.value; aplicarFiltroCia(a); });
 
 /* ---------- carga y eventos ---------- */
 function cargar(){
@@ -2036,6 +2120,9 @@ $("#main").addEventListener("click", function(ev){
     api("/api/hacienda/notificar",{periodo:per, para:para}).then(function(j){ msg(j.mensaje); cargarHacienda(); }).catch(function(e){ msg(e.message,true); }); }
   else if (d.verDecl){ ev.preventDefault(); if(S.decl && String(S.decl.id)===String(d.verDecl)) cerrarDeclaracion(); else verDeclaracion(d.verDecl); }
   else if (d.hzCerrar){ cerrarDeclaracion(); }
+  else if (d.limTodo){ verTodoTope(t.closest(".lim")); }
+  else if (d.convNombrar){ S.convEdit=d.convNombrar; pintarConversaciones(); }
+  else if (d.convCancelar){ S.convEdit=null; pintarConversaciones(); }
   else if (t.id==="hzJuez"){ t.disabled=true; msg("Revisando con IA…"); accionDecl("/juez",{}, "Revisión de IA lista."); }
   else if (t.id==="hzAprobar"){ var rojo=S.decl.semaforo==="rojo"; var nt=prompt(rojo?"Está en ROJO. Para aprobar igual, diga por qué:":"Nota para la auditoría (opcional):",""); if(nt===null) return; if(rojo&&!nt) return msg("En rojo hace falta una nota.",true);
     accionDecl("/aprobar",{nota:nt, aunEnRojo:rojo}); }

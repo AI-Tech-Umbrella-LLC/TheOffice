@@ -196,6 +196,7 @@ export async function ejecutar({ odoo, cfg, log, raiz = process.cwd() }) {
   return {
     agente: meta.nombre, titulo: `Diferencial cambiario al ${fecha}`, corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
+    cuantos: { sinMoneda: sinMoneda.length, sinSaldoEnMoneda: sinSaldoEnMoneda.length },
     mes, fecha, reversa, totales, companias: resultado, sinMoneda: sinMoneda.slice(0, 200), sinSaldoEnMoneda: sinSaldoEnMoneda.slice(0, 200), asientosSugeridos, alertas
   };
 }

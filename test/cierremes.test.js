@@ -26,7 +26,7 @@ function base() {
     retroactivos: [{ companiaId: 1, mes: "2026-01", asientos: 3 }], salarios: [{ companiaId: 1, cuenta: "Salarios por pagar", saldo: 450000 }], variaciones: [{ companiaId: 1, cuenta: "Electricidad", variacionPct: 62 }], sinContacto: [{ companiaId: 1, lineas: 2, monto: 1000 }] });
   // Hacienda: Ceiba con el IVA preparado; Lirio ya presentado
   const paq = (cia, nombre, pagar) => ({ impuesto: "150", compania: nombre, companiaId: cia, periodo: MES, casillas: [], totales: { pagar, favor: 0 }, extra: {}, juez: { semaforo: "verde", observaciones: [] } });
-  db.sincronizarDeclaraciones(null, [paq(1, "Ceiba", 120000), paq(2, "Lirio", 0)]);
+  db.sincronizarDeclaraciones(null, [paq(1, "Ceiba", 120000), paq(2, "Lirio", 93000)]);
   const lir = db.declaraciones({ companiaId: 2 })[0]; db.decidirDeclaracion(lir.id, "aprobada", "victor"); db.presentarDeclaracion(lir.id, { numero: "1" }, "victor");
   return db;
 }
@@ -110,4 +110,23 @@ test("Cierre con proporción: el IVA del mes aplica el factor de crédito de la 
   assert.match(iva("Ceiba").detalle, /A pagar ₡22.000 \(crédito al 60 %: ₡78.000 acreditable, ₡52.000 a gasto para utilidades; factor de la ficha \(2025\)\)/);
   // Sin ficha, el de la declaración del mes
   assert.match(iva("Lirio").detalle, /A pagar ₡35.000 \(crédito al 50 %.*declaración del mes\)/);
+});
+
+test("Error 67 (log del 30-dic): el IVA del Cierre se compara con el 150 preparado; si no calzan queda pendiente con los dos montos, la diferencia, el IVA sin comprobante y el aviso de fechas distintas", () => {
+  const db = new BaseDeDatos(":memory:");
+  corrida(db, "cierre", { mes: MES, cuentas: [], iva: [{ companiaId: 1, malUbicado: 0, debito: 500000, credito: 200000, neto: 300000 }, { companiaId: 2, malUbicado: 0, debito: 90000, credito: 10000, neto: 80000 }] });
+  const hz = db.abrirCorrida("hacienda"); db.cerrarCorrida(hz, { totales: {} });
+  const paq = (cia, nombre, determinado, extra = {}) => ({ impuesto: "150", compania: nombre, companiaId: cia, periodo: MES, casillas: [], totales: { determinado, pagar: Math.max(0, determinado), favor: Math.max(0, -determinado), proporcion: 100 }, extra, juez: { semaforo: "verde", observaciones: [] } });
+  db.sincronizarDeclaraciones(hz, [paq(1, "Ceiba", 350000, { comprasSinComprobante: { documentos: 2, base: 384615, impuesto: 50000 } }), paq(2, "Lirio", 80400)]);
+  // el Cierre se corrió días antes que Hacienda
+  db.correr("UPDATE corridas SET inicio='2026-03-02T15:00:00.000Z', fin='2026-03-02T15:01:00.000Z' WHERE agente='cierre'");
+  db.correr("UPDATE corridas SET inicio='2026-03-09T15:00:00.000Z', fin='2026-03-09T15:01:00.000Z' WHERE agente='hacienda'");
+  const l = lista(db, { mes: MES, companias: CIAS });
+  const iva = n => l.companias.find(c => c.compania === n).items.find(i => i.id === "iva");
+  assert.equal(iva("Ceiba").estado, "pendiente", "antes salía con ✓");
+  assert.match(iva("Ceiba").detalle, /no calza con el 150 preparado: Cierre a pagar ₡300\D000, declaración a pagar ₡350\D000, diferencia ₡50\D000/);
+  assert.match(iva("Ceiba").detalle, /₡50\D000 es IVA de compras sin comprobante electrónico/);
+  assert.match(iva("Ceiba").detalle, /fechas distintas \(Cierre del 2026-03-02, declaración del 2026-03-09\)/);
+  assert.equal(iva("Lirio").estado, "ok", "₡400 de diferencia cabe en la tolerancia");
+  assert.match(iva("Lirio").detalle, /Calza con el 150 preparado/);
 });

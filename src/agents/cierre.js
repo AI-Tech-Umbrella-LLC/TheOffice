@@ -272,6 +272,7 @@ export async function ejecutar({ odoo, cfg, log }) {
     agente: meta.nombre, titulo: `Cierre de ${mes}: cuentas puente e IVA`, corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
     mes, ventana: serieMeses, totales, cuentas: cuentas.filter(c => c.estado !== "ok").slice(0, 400), alDia: cuentas.filter(c => c.estado === "ok").length,
+    cuantos: { cuentas: cuentas.filter(c => c.estado !== "ok").length, iva: iva.length, ivaMalUbicado: mal.length },
     iva: iva.slice(0, 200), ivaMalUbicado: mal.slice(0, 100), sinRegistro, asientosSugeridos, errorAsientos, alertas
   };
 }

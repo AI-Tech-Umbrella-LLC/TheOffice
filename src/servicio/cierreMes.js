@@ -2,7 +2,7 @@
 // agentes (última corrida de cada uno) y lo que espera en la cola de la app. No lee Odoo: usa lo
 // guardado. Un ítem pendiente se resuelve en su pestaña, o se «da por bueno» con una nota; cuando
 // no queda nada pendiente, el mes de esa compañía se marca cerrado (queda la foto de la lista).
-import { sumarMeses, mesDe, hoyLocal } from "../lib/meses.js";
+import { sumarMeses, mesDe, hoyLocal, horaLocal } from "../lib/meses.js";
 
 const n = x => Number(x) || 0;
 const plural = (k, s, p) => `${k} ${k === 1 ? s : p}`;
@@ -66,6 +66,10 @@ function contexto(db, mes) {
   ctx.activosReg = db.activos({ estado: "activo" });
   ctx.extractoPorCia = porCompania(db.lineasExtracto({ limite: 200000 }).filter(l => l.fecha && l.fecha.startsWith(mes)));
   ctx.declaraciones = db.declaraciones({ periodo: mes, impuesto: "150" }).filter(d => d.periodo === mes);
+  // Error 67 (log del 30-dic): para comparar el IVA del Cierre con el 150 preparado hace falta saber de qué día es cada cálculo.
+  const cuando = c => (c ? horaLocal(c.fin || c.inicio).slice(0, 10) : null);
+  ctx.fechaCierre = cuando(db.ultimaCorridaResumen ? db.ultimaCorridaResumen("cierre") : null);
+  ctx.fechaDeclaracion = new Map(ctx.declaraciones.map(d => [d.id, cuando(d.corrida_id ? db.uno("SELECT inicio, fin FROM corridas WHERE id=?", d.corrida_id) : null) || (d.actualizado_en || d.creado_en ? horaLocal(d.actualizado_en || d.creado_en).slice(0, 10) : null)]));
   // La ficha se lee al evaluar (no se guarda en la memoria del contexto): cambiar el factor no abre corrida.
   ctx.fichaIva = id => (db.fichaIva ? db.fichaIva(id) : null);
   return ctx;
@@ -86,6 +90,24 @@ export function proporcionIva(i, ciaId, ctx) {
   const fuente = ficha?.factor != null ? `la ficha${ficha.factor_anio ? ` (${ficha.factor_anio})` : ""}` : "la declaración del mes";
   const credito = n(i.credito), acreditable = factor != null ? r2(credito * Math.min(100, Math.max(0, factor)) / 100) : credito;
   return { neto: r2(n(i.debito) - acreditable), factor, fuente, acreditable, gasto: r2(credito - acreditable), sinFactor: factor == null && credito > 0 };
+}
+
+// IVA del mes según el Cierre (cuentas de IVA) contra el impuesto determinado del 150 preparado (documentos). Devuelve
+// el texto de la diferencia o null si calzan (o no hay 150). La tolerancia es la del Cierre.
+export function compararCon150(p, ciaId, ctx) {
+  const d = (ctx.declaraciones || []).find(x => x.compania_id === ciaId && x.estado !== "rechazada");
+  if (!d) return null;
+  const r2 = x => Math.round(x * 100) / 100, t = d.paquete?.totales || {};
+  const det = t.determinado != null ? n(t.determinado) : n(t.pagar) - n(t.favor);
+  const dif = r2(n(p.neto) - det), tol = Number(process.env.CIERRE_TOLERANCIA) || 1000;
+  if (Math.abs(dif) <= tol) return null;
+  const lado = x => `${x >= 0 ? "a pagar" : "a favor"} ₡${colones(Math.abs(x))}`;
+  const partes = [`no calza con el 150 preparado: Cierre ${lado(n(p.neto))}, declaración ${lado(det)}, diferencia ₡${colones(Math.abs(dif))}`];
+  const csc = n(d.paquete?.extra?.comprasSinComprobante?.impuesto);
+  if (Math.abs(csc) > 0.5) partes.push(`de esa diferencia, ₡${colones(Math.abs(csc))} es IVA de compras sin comprobante electrónico: en los libros está como crédito, el 150 no lo acredita`);
+  const fC = ctx.fechaCierre, fD = ctx.fechaDeclaracion?.get(d.id);
+  if (fC && fD && fC !== fD) partes.push(`los dos cálculos son de fechas distintas (Cierre del ${fC}, declaración del ${fD}): vuelva a correr Cierre y Hacienda el mismo día antes de comparar`);
+  return partes.join("; ");
 }
 
 function evaluar(it, cia, ctx) {
@@ -168,7 +190,11 @@ function evaluar(it, cia, ctx) {
       const res = p.neto >= 0 ? "A pagar" : "A favor";
       const detalle = `${res} ₡${colones(Math.abs(p.neto))}${p.factor != null && p.factor < 100 ? ` (crédito al ${p.factor} %: ₡${colones(p.acreditable)} acreditable, ₡${colones(p.gasto)} a gasto para utilidades; factor de ${p.fuente})` : ""}.`
         + (p.sinFactor ? " Supone el 100 % del IVA pagado: el factor de crédito no está en la ficha ni en la declaración del mes." : "");
-      return obs.length ? pend(obs.join("; ") + `. ${detalle}`) : ok(detalle);
+      // Error 67 (log del 30-dic): el IVA del Cierre salía con ✓ aunque no calzara con el 150 que la Oficina preparó para
+      // el mismo mes. Se comparan; si no calzan queda pendiente con los dos montos, la diferencia y lo que la explica.
+      const cmp = compararCon150(p, cia.id, ctx);
+      if (cmp) obs.push(cmp);
+      return obs.length ? pend(obs.join("; ") + `. ${detalle}`) : ok(detalle + (ctx.declaraciones.some(x => x.compania_id === cia.id && x.estado !== "rechazada") ? " Calza con el 150 preparado." : ""));
     }
     case "cambiario": {
       if (!delMes(ctx.cambiario, mes)) return sinDatos("Diferencial cambiario");
@@ -232,7 +258,7 @@ function evaluar(it, cia, ctx) {
     }
     case "capitalizacion": {
       if (!delMes(ctx.controles, mes)) return sinDatos("Controles");
-      if (!ctx.controles.capitalizacion?.umbral) return ok("Sin umbral definido (CAPITALIZACION_UMBRAL): control no aplicado hasta que el contador lo fije.");
+      if (!ctx.controles.capitalizacion?.umbral) return ok("Sin umbral de capitalización definido: el control no se aplica hasta que el contador fije el monto.");
       const it = (ctx.controles.capitalizacion.items || []).filter(i => i.companiaId === cia.id);
       return it.length ? pend(`${plural(it.length, "compra por revisar", "compras por revisar")}: ${it.slice(0, 3).map(i => `${i.proveedor || i.asiento} ₡${colones(i.monto)} (${i.caso.replace(/-/g, " ")})`).join(", ")}${it.length > 3 ? " y más" : ""}.`) : ok();
     }

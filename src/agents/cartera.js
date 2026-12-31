@@ -114,7 +114,7 @@ export async function ejecutar({ odoo, cfg, log }) {
   const totales = { companias: filas.length, porCobrar: suma("totalCobrar"), vencidoCobrar: suma("vencidoCobrar"), porPagar: suma("totalPagar"), vencidoPagar: suma("vencidoPagar"),
     clientesMorosos: morosos.length, recordatorios: recordatorios.length, sinCorreo: sinCorreo.length, pagosProximos: pagos.length, notasSinAplicar: notas.length };
   const alertas = [];
-  if (morosos.length) alertas.push({ nivel: "alto", texto: `${morosos.length} clientes con facturas vencidas al ${corte} (₡${colones(totales.vencidoCobrar)}): ${redactar ? `${recordatorios.length} recordatorios redactados en Correos para aprobar${sinCorreo.length ? `, ${sinCorreo.length} sin correo en Odoo` : ""}` : "la firma no cobra por cuenta de sus clientes (CARTERA_RECORDATORIOS vacío): no se redactan recordatorios; la antigüedad va al cliente"}.`,
+  if (morosos.length) alertas.push({ nivel: "alto", texto: `${morosos.length} clientes con facturas vencidas al ${corte} (₡${colones(totales.vencidoCobrar)}): ${redactar ? `${recordatorios.length} recordatorios redactados en Correos para aprobar${sinCorreo.length ? `, ${sinCorreo.length} sin correo en Odoo` : ""}` : "la firma no cobra por cuenta de sus clientes: los recordatorios de cobro están apagados y no se redacta ninguno; la antigüedad va al cliente"}.`,
     detalle: morosos.slice(0, 8).map(c => `${c.compania} — ${c.cliente}: ₡${colones(c.vencido)}, ${c.docs.length} facturas, hasta ${c.maxDias} días`) });
   const mas90 = filas.filter(f => f.cobrar["91-180"] + f.cobrar["mas-180"] > 0);
   if (mas90.length) alertas.push({ nivel: "alto", texto: `${mas90.length} compañías con cuentas por cobrar de más de 90 días: revisar si se cobran o se estiman incobrables.`,
@@ -128,6 +128,9 @@ export async function ejecutar({ odoo, cfg, log }) {
     agente: meta.nombre, titulo: `Antigüedad de cobros y pagos al ${corte}`, corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
     corte, tramos: TRAMOS.map(({ id, titulo }) => ({ id, titulo })), totales, companias: filas, morosos: morosos.slice(0, 300).map(({ docs, ...c }) => ({ ...c, documentos: docs.length })),
+// Error 79 (log del 30-dic): cuántos hay de verdad en cada lista que se guarda recortada, para decirlo en la pantalla.
+    cuantos: { morosos: morosos.length, sinCorreo: sinCorreo.length, pagosProximos: pagos.length, notas: notas.length },
+    recordatoriosActivos: redactar,
     sinCorreo: sinCorreo.slice(0, 200), pagosProximos: pagos.slice(0, 300), notas: notas.slice(0, 200), recordatorios, alertas
   };
 }

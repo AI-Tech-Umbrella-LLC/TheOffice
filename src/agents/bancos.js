@@ -92,6 +92,7 @@ export async function ejecutar({ odoo, cfg, log }) {
   return {
     agente: meta.nombre, titulo: "Conciliaciones bancarias", corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
+    cuantos: { cuentas: filas.length },
     esperadoHasta: esperado, totales, cuentas: filas.slice(0, 400), alertas
   };
 }

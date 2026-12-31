@@ -6,6 +6,7 @@
 // pide el token una vez y lo guarda en cookie; la oficina 2D funciona con esa misma cookie.
 // Quién decide se toma de la cabecera X-Quien (o del cuerpo, campo "quien"). El login por
 // enlace mágico para receptores viene después; la API ya deja todo auditado con nombre.
+import { temaDe } from "../lib/conversaciones.js";
 import { createHmac, createHash, timingSafeEqual, randomBytes } from "node:crypto";
 import { enviarCorreo } from "../mailer.js";
 import { createServer } from "node:http";
@@ -521,9 +522,9 @@ export function crearApi(opciones) {
   // la misma); el historial se guarda DIRECTOR_RETENCION_DIAS días (30). Lo que se devuelve al
   // navegador es el "resumen" (pregunta, respuesta, pasos), nunca los mensajes crudos del modelo.
   const retencion = ctx => Number(ctx.cfg.DIRECTOR_RETENCION_DIAS || 30);
-  const vista = c => c && ({ id: c.id, quien: c.quien, inicio: c.inicio, ultimo: c.ultimo, modo: c.modo, abierta: c.abierta, titulo: c.titulo, resumen: c.resumen || [] });
+  const vista = c => c && ({ id: c.id, quien: c.quien, inicio: c.inicio, ultimo: c.ultimo, modo: c.modo, abierta: c.abierta, titulo: c.titulo, grupo: c.grupo || null, nombrada: Boolean(c.nombrada), resumen: c.resumen || [] });
   ruta("GET", "/api/director", (q, p, c, quien, ctx) => ({ disponible: Boolean(ctx.director?.disponible), modelo: ctx.director?.modelo || null, avisoModelo: ctx.director?.avisoModelo || null, modo: ctx.director?.disponible ? "llm" : "palabras",
-    retencionDias: retencion(ctx), actual: vista(ctx.db.conversacionActual(quien)), conversaciones: ctx.db.conversaciones({ quien, limite: 30, dias: retencion(ctx) }).map(c => ({ ...vista(c), resumen: undefined, turnos: (c.resumen || []).length })) }));
+    retencionDias: retencion(ctx), actual: vista(ctx.db.conversacionActual(quien)), conversaciones: ctx.db.conversaciones({ quien, limite: 100, dias: retencion(ctx) }).map(c => ({ ...vista(c), resumen: undefined, turnos: (c.resumen || []).length })) }));
   ruta("GET", "/api/director/actual", (q, p, c, quien, ctx) => vista(ctx.db.conversacionActual(quien)) || { id: null, resumen: [] });
   ruta("GET", "/api/director/:id", (q, p, c, quien, ctx) => {
     const x = ctx.db.conversacion(Number(p.id));
@@ -536,6 +537,17 @@ export function crearApi(opciones) {
     if (!x || x.quien !== quien) return error(404, "No existe esa conversación.");
     return { ok: ctx.db.cerrarConversacion(x.id) };
   });
+  // Error 66 (log del 30-dic): la persona le pone nombre y tema (o cliente) a su conversación, para encontrarla después.
+  ruta("POST", "/api/director/:id/nombre", (q, p, cuerpo, quien, ctx) => {
+    const x = ctx.db.conversacion(Number(p.id));
+    if (!x || x.quien !== quien) return error(404, "No existe esa conversación.");
+    const limpio = t => String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const titulo = limpio(cuerpo.titulo), grupo = limpio(cuerpo.grupo);
+    if (!titulo) return error(400, "Escriba el nombre de la conversación.");
+    ctx.db.nombrarConversacion(x.id, quien, { titulo, grupo });
+    ctx.db.auditar(quien, "nombrar", "conversacion", x.id, { grupo: grupo || null });
+    return vista(ctx.db.conversacion(x.id));
+  });
   ruta("POST", "/api/director/:id/reabrir", (q, p, c, quien, ctx) => ctx.db.reabrirConversacion(Number(p.id), quien) ? vista(ctx.db.conversacion(Number(p.id))) : error(404, "No existe esa conversación."));
   ruta("POST", "/api/director", async (q, p, cuerpo, quien, ctx) => {
     if (!ctx.director) return error(503, "El Director no está configurado.");
@@ -546,7 +558,10 @@ export function crearApi(opciones) {
     if (cuerpo.conversacion) { previa = ctx.db.conversacion(Number(cuerpo.conversacion)); if (previa && previa.quien !== quien) previa = null; }
     else if (!cuerpo.nueva) previa = ctx.db.conversacionActual(quien);
     const r = await ctx.director.responder(texto, { conversacion: previa?.mensajes || [], conversacionId: previa?.id || null, quien });
-    const id = ctx.db.guardarConversacion(previa?.id || null, { quien, modo: r.modo, mensajes: r.conversacion, turno: { pregunta: texto, respuesta: r.respuesta, pasos: r.pasos, cuando: new Date().toISOString(), truncado: r.truncado || undefined } });
+    // conversación nueva: si la pregunta nombra a una sola compañía, ese es su tema (la persona lo puede cambiar)
+    let grupo = null;
+    if (!previa) { try { const rc = join(ctx.raiz, "data", "companias.json"); grupo = existsSync(rc) ? temaDe(texto, JSON.parse(readFileSync(rc, "utf8"))) : null; } catch { grupo = null; } }
+    const id = ctx.db.guardarConversacion(previa?.id || null, { quien, grupo, modo: r.modo, mensajes: r.conversacion, turno: { pregunta: texto, respuesta: r.respuesta, pasos: r.pasos, cuando: new Date().toISOString(), truncado: r.truncado || undefined } });
     if (!previa) ctx.db.purgarConversaciones(retencion(ctx));
     ctx.db.auditar(quien, "preguntar", "conversacion", id, { pregunta: texto.slice(0, 200), pasos: r.pasos.map(x => x.herramienta) });
     return { conversacion: id, respuesta: r.respuesta, pasos: r.pasos, modo: r.modo, truncado: r.truncado || false };
