@@ -4,6 +4,18 @@
 > Objetivo: dejarlo listo lo antes posible. Este archivo lo leen Claude Code y Duet para saber dónde estamos.
 > Los entregables están en orden; los marcados *(propuesta)* esperan confirmación de Memo.
 
+## Estado (30-dic-2026) — bitácora de Victor del 30-dic (Errores 66–86)
+
+Tres entregables apilados (cada rama sale de la anterior; se mezclan en este orden).
+
+- **Agentes** (`fix/log-30dic-agentes`; Errores 68, 76, 77, 78, 80): el diferencial de los bancos en dólares leía el
+  saldo en moneda en cero (Odoo solo entrega la suma de `amount_currency` agrupada por moneda) y proponía todo el saldo en
+  libros como pérdida: ahora agrupa por moneda, y si el saldo en moneda llega en cero con saldo en libros no propone,
+  avisa (76; mismo arreglo en el saldo en libros de Extractos). Diagnóstico reconoce las causas en español y en inglés
+  (68). Recurrentes: el diferencial cambiario no es un gasto duplicado y solo avisa si los montos se parecen (77); los
+  comercios de compra frecuente van aparte y un proveedor se puede marcar «no recurrente» (78). Salarios por pagar con
+  saldo: Controles usa el criterio de Cierre, que ahora también reconoce «sueldos» y «acumulados» (80).
+
 ## Estado (29-dic-2026) — bitácoras de Victor del 24 y 27-dic (Errores 39–65)
 
 Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este orden).

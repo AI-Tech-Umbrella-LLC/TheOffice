@@ -64,6 +64,9 @@ export class OdooSimulado {
           else if (fn === "count") g[campo] = (g[campo] || 0) + 1;
         }
       }
+      // Como Odoo: la suma de amount_currency de los apuntes solo tiene sentido dentro de una misma moneda; si no se
+      // agrupa por currency_id, Odoo no la entrega (llega en cero). Así se reproduce el Error 76 del log del 30-dic.
+      if (modelo === "account.move.line" && campos.some(c => /^amount_currency:/.test(c)) && !agrupar.includes("currency_id")) for (const g of grupos.values()) g.amount_currency = 0;
       return [...grupos.values()];
     }
     throw new Error(`Odoo simulado: método de lectura "${metodo}" no implementado.`);

@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { OdooSimulado } from "../src/odoo-simulado.js";
+import { BaseDeDatos } from "../src/servicio/db.js";
 import * as diagnostico from "../src/agents/diagnostico.js";
 import * as recurrentes from "../src/agents/recurrentes.js";
 import * as bancos from "../src/agents/bancos.js";
@@ -44,6 +45,17 @@ test("Diagnóstico: reconoce las causas, dice qué hacer y separa configuración
   assert.ok(r.causas.some(c => c.id === "en-cola") && r.causas.some(c => c.id === "rechazado-sin-motivo"));
   assert.match(r.alertas[0].texto, /5 correos se destraban con configuración/);
   // la firma de lo desconocido no depende de los números
+  // Error 68 (log del 30-dic): la misma causa se reconoce cuando Odoo manda el mensaje en español
+  const causaDe = (error, state = "error") => diagnosticar({ state, error }).causa.id;
+  assert.equal(causaDe("La identificación del receptor es 3101999999 y no coincide con la identificación actual 3101000001", "vatiderror"), "receptor-otra-cedula");
+  assert.equal(diagnosticar({ state: "vatiderror", error: "La identificación del receptor es 3101999999 y no coincide con la identificación actual 3101000001" }).detalle, "cédula 3101999999");
+  assert.equal(causaDe("The Tax ID of the receptor is 3101999999 and does not match the Tax ID of the company"), "receptor-otra-cedula");
+  assert.equal(causaDe("Se detectó una factura duplicada. Clave: 50601012600310100000100100001010000000011", "duplicate"), "duplicado");
+  assert.equal(causaDe("Error de validación: El proveedor existe más de una vez: Proveedor de Prueba S.A."), "proveedor-duplicado");
+  assert.equal(diagnosticar({ state: "error", error: "Error de validación: El proveedor existe más de una vez: Proveedor de Prueba S.A." }).detalle, "Proveedor de Prueba S.A.");
+  assert.equal(causaDe("Error de validación: No se encontró la unidad de medida: mB3"), "unidad-de-medida");
+  assert.equal(causaDe("Error de proceso: cannot access local variable 'payment_term' where it is not associated with a value"), "error-del-programa");
+  assert.equal(causaDe("Error de validación: No se encontró el método de pago para el código 99"), "medio-de-pago");
   assert.equal(diagnosticar({ state: "error", error: "Error de validación: algo raro número 9" }).causa.id, diagnosticar({ state: "error", error: "Error de validación: algo raro número 123" }).causa.id);
 });
 
@@ -178,4 +190,42 @@ test("Documentos: notas de crédito ligables, sin original y sin referencia; hue
   assert.deepEqual(rangos([1, 2, 3, 7, 9, 10]), ["1–3", "7", "9–10"]);
   assert.deepEqual(huecos([5, 1, 3, 3]).faltan, [2, 4]);
   assert.equal(odoo.escrituras, 0);
+});
+
+test("Errores 77 y 78 (log del 30-dic): el diferencial cambiario no es un gasto duplicado, y un comercio donde se compra seguido no es un servicio al que le «falta» la factura", async () => {
+  const { claseDeRecurrente } = recurrentes;
+  let id = 0;
+  const f = (partner, fecha, monto, extra = {}) => ({ id: ++id, move_type: "in_invoice", state: "posted", company_id: CIA, partner_id: partner, invoice_date: fecha, amount_total: monto, currency_id: [1, "CRC"], name: `FAC/${id}`, ...extra });
+  const hosting = [20, "Hosting en Dólares Inc"], seguro = [21, "Aseguradora"], super_ = [22, "Supermercado La Esquina"], insumos = [23, "Distribuidora de Insumos"], honor = [24, "Asesores Asociados"];
+  const meses = ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06", "2026-07"], previos = meses.slice(0, 6);
+  const moves = [...meses.map(m => f(hosting, `${m}-05`, 100000)), ...meses.map(m => f(seguro, `${m}-06`, 40000)),
+    ...previos.map(m => f(super_, `${m}-07`, 15000)),                                  // en julio no se compró en el súper
+    ...previos.flatMap(m => [3, 9, 15, 21].map(d => f(insumos, `${m}-${String(d).padStart(2, "0")}`, 7000))),   // cuatro compras por mes, sin nombre de comercio
+    ...previos.map(m => f(honor, `${m}-08`, 90000))];                                  // honorarios: en julio falta
+  const facHost = moves[6], facSeg = moves[13];
+  const mv = (partner, nombre) => { const m = { id: ++id, move_type: "entry", state: "posted", company_id: CIA, partner_id: partner, name: nombre, invoice_date: false }; moves.push(m); return m; };
+  const difHost = mv(hosting, "DIF/1"), pagoSeg = mv(seguro, "PAGO/9"), ajusteSeg = mv(seguro, "AJ/3");
+  const l = (lid, partner, move, cuenta, balance) => ({ id: lid, company_id: CIA, partner_id: partner, move_id: [move.id, move.name], account_id: cuenta, date: "2026-07-20", parent_state: "posted", balance });
+  const lineas = [
+    l(1, hosting, facHost, [50, "Hospedaje web"], 100000), l(2, hosting, difHost, [60, "Gasto por diferencial cambiario"], 37),          // el «duplicado» eran unos colones de diferencial
+    l(3, seguro, facSeg, [51, "Seguros"], 40000), l(4, seguro, pagoSeg, [51, "Seguros"], 40000), l(5, seguro, ajusteSeg, [51, "Seguros"], 12)   // este sí: mismo monto otra vez; el ajuste de 12 no cuenta
+  ];
+  const odoo = () => new OdooSimulado({ "account.move": moves, "account.move.line": lineas, "res.company": [{ id: CIA[0], name: CIA[1], income_currency_exchange_account_id: false, expense_currency_exchange_account_id: [60, "Gasto por diferencial cambiario"] }],
+    "account.account": [{ id: 50, name: "Hospedaje web", account_type: "expense" }, { id: 51, name: "Seguros", account_type: "expense" }, { id: 60, name: "Gasto por diferencial cambiario", account_type: "expense" }] });
+  const db = new BaseDeDatos(":memory:");
+  const r = await recurrentes.ejecutar({ odoo: odoo(), cfg: { RECURRENTES_MES: "2026-07" }, log: silencio, db });
+  // 77
+  assert.deepEqual(r.duplicados.map(d => [d.proveedor, d.duplicado, d.asientos]), [["Aseguradora", 40000, ["PAGO/9"]]], "el diferencial de 37 colones no es un duplicado; el pago por el mismo monto sí");
+  // 78
+  assert.equal(claseDeRecurrente({ proveedor: "Soda y Cafetería Central", documentosPorMes: 1 }), "compra-frecuente");
+  assert.equal(claseDeRecurrente({ proveedor: "Compañía de Fuerza y Luz", servicioPublico: true, documentosPorMes: 4 }), "servicio");
+  assert.deepEqual(r.frecuentes.map(x => x.proveedor).sort(), ["Distribuidora de Insumos", "Supermercado La Esquina"], "por el nombre o por comprarle varias veces al mes");
+  assert.deepEqual(r.faltantes.map(x => x.proveedor), ["Asesores Asociados"], "al supermercado no se le reclama la factura que «falta»; a los honorarios sí");
+  assert.equal(r.totales.comprasFrecuentes, 2);
+  // marcar «no recurrente»: deja de vigilarse en esa compañía
+  db.marcarNoRecurrente({ companiaId: CIA[0], proveedorId: 24, compania: CIA[1], proveedor: "Asesores Asociados" }, "victor");
+  const r2 = await recurrentes.ejecutar({ odoo: odoo(), cfg: { RECURRENTES_MES: "2026-07" }, log: silencio, db });
+  assert.equal(r2.faltantes.length, 0); assert.equal(r2.totales.noRecurrentes, 1);
+  db.marcarNoRecurrente({ companiaId: CIA[0], proveedorId: 24 }, "victor", true);
+  assert.equal(db.noRecurrentes().length, 0);
 });

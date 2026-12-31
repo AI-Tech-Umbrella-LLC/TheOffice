@@ -18,8 +18,18 @@ export const meta = {
 };
 
 const SERVICIOS = new Set(["electricidad", "agua", "telecomunicaciones"]);
+// Error 78 (log del 30-dic): un comercio donde se compra seguido no es un servicio mensual. No «falta» la factura del
+// supermercado: se compró o no se compró. Se distinguen por el nombre o la actividad del proveedor y por cuántos
+// documentos emiten al mes (un servicio factura una o dos veces; al comercio se le compra muchas).
+const RE_COMERCIO = /supermercado|super ?mercado|hipermercado|minisuper|mini super|abastecedor|pulperia|restaurante|\bsoda\b|cafeteria|\bcafe\b|coffee|panaderia|reposteria|pizzeria|pizza|comidas? rapidas?|marisqueria|\bbar\b|licorera|carniceria|verduleria|ferreteria|deposito de materiales|libreria|farmacia|gasolinera|estacion de servicio|servicentro|bomba|tienda|bazar|almacen|parqueo|peaje/;
+const sinTilde = t => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+export function claseDeRecurrente({ proveedor, actividad, servicioPublico, documentosPorMes }) {
+  if (servicioPublico) return "servicio";
+  if (RE_COMERCIO.test(sinTilde(`${proveedor} ${actividad || ""}`))) return "compra-frecuente";
+  return documentosPorMes >= 3 ? "compra-frecuente" : "servicio";
+}
 
-export async function ejecutar({ odoo, cfg, log }) {
+export async function ejecutar({ odoo, cfg, log, db = null }) {
   const t0 = Date.now();
   await odoo.conectar();
   const ventana = Number(cfg.RECURRENTES_VENTANA || 6), minimo = Number(cfg.RECURRENTES_MINIMO || Math.max(2, ventana - 1));
@@ -53,16 +63,20 @@ export async function ejecutar({ odoo, cfg, log }) {
     if (m !== mes && !meses.includes(m)) continue;
     const k = `${f.company_id[0]}|${f.partner_id[0]}`;
     const g = grupos.get(k) || { companiaId: f.company_id[0], compania: f.company_id[1], proveedorId: f.partner_id[0], proveedor: f.partner_id[1],
-      actividad: null, porMes: new Map() };
+      actividad: null, porMes: new Map(), docs: new Map() };
     if (Array.isArray(f.economic_activity_purchase_id)) g.actividad = f.economic_activity_purchase_id[1];
     // En colones siempre (amount_total_signed): un proveedor que factura en dólares un mes y en colones otro no
     // se compara en monedas distintas. Sin el campo (simulado viejo), el total del documento.
     const monto = f.amount_total_signed != null && f.amount_total_signed !== false ? Math.abs(Number(f.amount_total_signed) || 0) : (Number(f.amount_total) || 0);
     g.porMes.set(m, (g.porMes.get(m) || 0) + monto);
+    g.docs.set(m, (g.docs.get(m) || 0) + 1);
     grupos.set(k, g);
   }
 
-  const recurrentes = [], faltantes = [], desvios = [];
+  // Lo que una persona marcó como «no recurrente» (compañía y proveedor) no se vigila más.
+  const marcados = new Set((db && db.noRecurrentes ? db.noRecurrentes() : []).map(x => `${x.compania_id}|${x.proveedor_id}`));
+  const recurrentes = [], faltantes = [], desvios = [], frecuentes = [];
+  let descartados = 0;
   for (const g of grupos.values()) {
     const presentes = meses.filter(m => g.porMes.has(m));
     // recurrente: en casi todos los meses de la ventana y en los dos últimos (no algo que ya se dejó de comprar)
@@ -72,6 +86,10 @@ export async function ejecutar({ odoo, cfg, log }) {
     const r = { compania: g.compania, companiaId: g.companiaId, proveedor: g.proveedor, proveedorId: g.proveedorId,
       tipo: tipo?.id || null, servicioPublico: SERVICIOS.has(tipo?.id), mesesConFactura: presentes.length,
       montoTipico: Math.round(tipico * 100) / 100, ultimoMes: [...meses].reverse().find(m => g.porMes.has(m)) };
+    if (marcados.has(`${g.companiaId}|${g.proveedorId}`)) { descartados++; continue; }
+    r.documentosPorMes = mediana(presentes.map(m => g.docs.get(m) || 0));
+    r.clase = claseDeRecurrente({ proveedor: g.proveedor, actividad: g.actividad, servicioPublico: r.servicioPublico, documentosPorMes: r.documentosPorMes });
+    if (r.clase === "compra-frecuente") { frecuentes.push(r); continue; }      // se informa aparte; no se le reclama nada
     recurrentes.push(r);
     if (!g.porMes.has(mes)) { faltantes.push(r); continue; }
     const monto = g.porMes.get(mes);
@@ -92,19 +110,34 @@ export async function ejecutar({ odoo, cfg, log }) {
       for (let i = 0; i < movIds.length; i += 500)
         for (const m of await odoo.leer("account.move", "search_read", [[["id", "in", movIds.slice(i, i + 500)]], ["move_type", "name"]], {})) tipoMov.set(m.id, m);
       const ctas = await leerCuentas(odoo, [...new Set(ls.map(l => idDe(l.account_id)))]);
+      // Error 77 (log del 30-dic): el ajuste por diferencial cambiario de la factura no es el gasto registrado otra vez.
+      // No cuentan las cuentas de diferencial (las configuradas en la compañía y las que se llaman así), y solo se avisa
+      // si el asiento se parece en monto a una factura del proveedor (±5 %): unos pocos colones no son un duplicado.
+      const deCambio = new Set();
+      try { for (const c of await odoo.leer("res.company", "search_read", [[], ["income_currency_exchange_account_id", "expense_currency_exchange_account_id"]], {})) for (const k of ["income_currency_exchange_account_id", "expense_currency_exchange_account_id"]) if (idDe(c[k])) deCambio.add(idDe(c[k])); } catch { /* sin esos campos: por nombre */ }
+      const esDeCambio = l => deCambio.has(idDe(l.account_id)) || /diferencial? cambiari|diferencias? de cambio|tipo de cambio|exchange/i.test(ctas.get(idDe(l.account_id))?.nombre || "");
       const porPar = new Map();
       for (const l of ls) {
+        if (esDeCambio(l)) continue;
         const m = tipoMov.get(idDe(l.move_id)), esFactura = ["in_invoice", "in_refund"].includes(m?.move_type);
         const k = `${idDe(l.company_id)}|${idDe(l.partner_id)}`;
-        const g = porPar.get(k) || { companiaId: idDe(l.company_id), proveedorId: idDe(l.partner_id), enFacturas: 0, enAsientos: 0, facturas: new Set(), asientos: new Set(), cuentas: new Set() };
+        const g = porPar.get(k) || { companiaId: idDe(l.company_id), proveedorId: idDe(l.partner_id), enFacturas: 0, enAsientos: 0, facturas: new Set(), asientos: new Set(), cuentas: new Set(), porFactura: new Map(), porAsiento: new Map() };
         const monto = Number(l.balance) || 0;
-        if (esFactura) { g.enFacturas += monto; g.facturas.add(m?.name || nombreDe(l.move_id)); } else { g.enAsientos += monto; g.asientos.add(m?.name || nombreDe(l.move_id)); }
+        const doc = m?.name || nombreDe(l.move_id);
+        if (esFactura) { g.enFacturas += monto; g.facturas.add(doc); g.porFactura.set(doc, (g.porFactura.get(doc) || 0) + monto); }
+        else { g.enAsientos += monto; g.asientos.add(doc); g.porAsiento.set(doc, (g.porAsiento.get(doc) || 0) + monto); }
         g.cuentas.add(ctas.get(idDe(l.account_id))?.nombre || String(idDe(l.account_id)));
         porPar.set(k, g);
       }
       for (const g of porPar.values()) {
         if (!(g.enFacturas > 1 && g.enAsientos > 1)) continue;
+        // montos parecidos: cada asiento que calza (±5 %) con una factura del proveedor, o con el total facturado
+        const facts = [...g.porFactura.values()].filter(v => v > 0), parecido = (a, b) => Math.abs(a - b) <= Math.max(0.05 * b, 1);
+        const repetidos = [...g.porAsiento].filter(([, v]) => v > 0 && (facts.some(f => parecido(v, f)) || parecido(v, g.enFacturas)));
+        if (!repetidos.length) continue;
+        g.asientos = new Set(repetidos.map(([doc]) => doc)); g.enAsientos = repetidos.reduce((t, [, v]) => t + v, 0);
         const r = recurrentes.find(x => x.companiaId === g.companiaId && x.proveedorId === g.proveedorId);
+        if (!r) continue;
         duplicados.push({ compania: r.compania, companiaId: g.companiaId, proveedor: r.proveedor, proveedorId: g.proveedorId, servicioPublico: r.servicioPublico, mes,
           enFacturas: r2(g.enFacturas), enAsientos: r2(g.enAsientos), duplicado: r2(Math.min(g.enFacturas, g.enAsientos)), facturas: [...g.facturas].slice(0, 5), asientos: [...g.asientos].slice(0, 5), cuentas: [...g.cuentas].slice(0, 3) });
       }
@@ -131,7 +164,9 @@ export async function ejecutar({ odoo, cfg, log }) {
   return {
     agente: meta.nombre, titulo: `Servicios recurrentes de ${mes}`, corrida: new Date().toISOString(),
     segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
-    mes, ventana: meses, totales: { recurrentes: recurrentes.length, faltantes: faltantes.length, desvios: desvios.length, duplicados: duplicados.length, companias: ciasAfectadas.size },
+    mes, ventana: meses, totales: { recurrentes: recurrentes.length, faltantes: faltantes.length, desvios: desvios.length, duplicados: duplicados.length, companias: ciasAfectadas.size, comprasFrecuentes: frecuentes.length, noRecurrentes: descartados },
+    cuantos: { faltantes: faltantes.length, desvios: desvios.length, duplicados: duplicados.length, recurrentes: recurrentes.length, frecuentes: frecuentes.length },
+    frecuentes: frecuentes.sort((a, b) => a.compania.localeCompare(b.compania)).slice(0, 300),
     faltantes: faltantes.slice(0, 300), desvios: desvios.slice(0, 200), duplicados: duplicados.slice(0, 200), recurrentes: recurrentes.slice(0, 800), alertas
   };
 }

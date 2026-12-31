@@ -19,6 +19,7 @@
 // CAPITALIZACION_MARGEN (20, %: a esa distancia del umbral se consulta en vez de decidir).
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, sumarPorCuenta, leerCuentas, colones } from "../lib/contable.js";
 import { sumarMeses } from "../lib/meses.js";
+import { cargarPuentes, tipoDePuente } from "./cierre.js";
 
 export const meta = {
   id: "controles", nombre: "CONTROLES", puesto: "Controles de cierre de la firma",
@@ -90,11 +91,17 @@ export async function ejecutar({ odoo, cfg, log, db = null }) {
   // --- Salarios por pagar en cero al cierre
   const saldos = await sumarPorCuenta(odoo, [["date", "<", hM]], { campos: ["balance:sum"] });
   const cuentas = await leerCuentas(odoo, [...saldos.values()].map(x => x.cuentaId));
+  // Error 80 (log del 30-dic): Cierre y Controles daban cuentas distintas (3 y 4) porque cada uno tenía su criterio.
+  // Ahora es uno solo, el de Cierre: la cuenta es la que el catálogo de cuentas puente reconoce como «salarios por pagar»
+  // (pasivo corriente), con la misma tolerancia (CIERRE_TOLERANCIA), y no se juzga la compañía que no registró nada en el mes.
+  const puentes = cargarPuentes(cfg.CIERRE_PUENTES || undefined), toleranciaSal = Number(cfg.CIERRE_TOLERANCIA || 1000);
+  const actividadMes = await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ["date", ">=", dM], ["date", "<", hM]], ["balance:sum"], ["company_id"]], { lazy: false });
+  const activasMes = new Set(actividadMes.filter(x => x.__count > 0).map(x => idDe(x.company_id)));
   const salarios = [];
   for (const f of saldos.values()) {
-    const c = cuentas.get(f.cuentaId); if (!c || !/^liability/.test(c.tipo || "")) continue;
-    if (!/(salario|sueldo|planilla)/i.test(c.nombre) || !/(por pagar|x pagar|pagar|pendiente|acumulad)/i.test(c.nombre)) continue;
-    if (Math.abs(f.balance) > 1) salarios.push({ companiaId: f.companiaId, compania: f.compania, cuenta: c.nombre, cuentaId: f.cuentaId, saldo: r2(-f.balance) });
+    const c = cuentas.get(f.cuentaId); if (!c) continue;
+    if (tipoDePuente(c.nombre, c.tipo, puentes)?.id !== "salarios" || !activasMes.has(f.companiaId)) continue;
+    if (Math.abs(f.balance) > toleranciaSal) salarios.push({ companiaId: f.companiaId, compania: f.compania, cuenta: c.nombre, cuentaId: f.cuentaId, saldo: r2(-f.balance) });
   }
   salarios.sort((a, b) => Math.abs(b.saldo) - Math.abs(a.saldo));
 

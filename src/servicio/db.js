@@ -1019,6 +1019,19 @@ export class BaseDeDatos {
     this.correr("UPDATE cambios SET estado=?, items=?, aplicado_en=? WHERE id=?", estado, JSON.stringify(items), this.#ahora(), id);
   }
 
+  // --- Recurrentes: proveedores que una persona marcó como «no recurrente» en una compañía (Error 78 del log del 30-dic)
+  noRecurrentes() {
+    this.db.exec("CREATE TABLE IF NOT EXISTS no_recurrentes (compania_id INTEGER NOT NULL, proveedor_id INTEGER NOT NULL, compania TEXT, proveedor TEXT, quien TEXT, fecha TEXT, PRIMARY KEY (compania_id, proveedor_id))");
+    return this.todos("SELECT * FROM no_recurrentes ORDER BY compania, proveedor");
+  }
+  marcarNoRecurrente({ companiaId, proveedorId, compania = null, proveedor = null }, quien, quitar = false) {
+    this.noRecurrentes();
+    if (quitar) this.correr("DELETE FROM no_recurrentes WHERE compania_id=? AND proveedor_id=?", companiaId, proveedorId);
+    else this.correr("INSERT OR REPLACE INTO no_recurrentes (compania_id, proveedor_id, compania, proveedor, quien, fecha) VALUES (?,?,?,?,?,?)", companiaId, proveedorId, compania, proveedor, quien, this.#ahora());
+    this.auditar(quien, quitar ? "volver-recurrente" : "no-recurrente", "proveedor", proveedorId, { companiaId, proveedor });
+    return true;
+  }
+
   // --- asientos propuestos (fase 3B)
   #filaAsiento(a) {
     if (!a) return null;

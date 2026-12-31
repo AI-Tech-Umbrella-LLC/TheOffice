@@ -69,6 +69,20 @@ test("Controles: candados, asientos tardíos por mes, salarios con saldo, cobros
   assert.ok(r.alertas.find(a => /creados o modificados después/.test(a.texto)).detalle.some(d => /1 facturas .*cobro o pago posterior/.test(d)));
   // salarios: solo Ceiba
   assert.deepEqual(r.salarios.map(s => [s.compania, s.saldo]), [["Ceiba", 450000]]);
+  // Error 80 (log del 30-dic): mismo criterio que Cierre — la cuenta la reconoce el catálogo de cuentas puente (también
+  // «Sueldos por pagar» y «Salarios acumulados por pagar»), con su tolerancia, y no se juzga a quien no registró en el mes
+  const { cargarPuentes, tipoDePuente } = await import("../src/agents/cierre.js");
+  const pu = cargarPuentes(), esSal = (n, t = "liability_current") => tipoDePuente(n, t, pu)?.id === "salarios";
+  assert.ok(esSal("Salarios por pagar") && esSal("Sueldos por pagar") && esSal("Salarios acumulados por pagar") && esSal("Planillas por pagar"));
+  assert.ok(!esSal("Salarios por pagar", "liability_non_current") && !esSal("Gasto de salarios", "expense"));
+  const d2 = instancia();
+  d2["account.account"].push({ id: 61, name: "Sueldos por pagar", account_type: "liability_current" }, { id: 62, name: "Salarios acumulados por pagar", account_type: "liability_current" });
+  const base = d2["account.move.line"].find(l => l.account_id[0] === 60 && l.company_id[0] === 1), cia = n => d2["account.move.line"].find(l => l.company_id[0] === n).company_id;
+  d2["account.move.line"].push({ ...base, id: 99001, account_id: [61, "Sueldos por pagar"], balance: -70000 },                 // cuenta: sueldos también son salarios
+    { ...base, id: 99002, account_id: [62, "Salarios acumulados por pagar"], balance: -600 },                                   // no cuenta: bajo la tolerancia de Cierre (₡1 000)
+    { ...base, id: 99003, company_id: [9, "Dormida"], date: "2025-11-30", balance: -90000 });                                   // no cuenta: la compañía no registró nada en el mes
+  const r80 = await controles.ejecutar({ odoo: new OdooSimulado(d2), cfg: { CONTROLES_MES: "2026-02" }, log: () => {} });
+  assert.deepEqual(r80.salarios.map(s => [s.compania, s.cuenta, s.saldo]), [["Ceiba", "Salarios por pagar", 450000], ["Ceiba", "Sueldos por pagar", 70000]]);
   // cobros sin contacto
   assert.deepEqual(r.sinContacto.map(x => [x.compania, x.lineas]), [["Ceiba", 2]]);
   // variación: Electricidad +120 % contra ~111 000 de promedio (el mes raro sube el promedio); Teléfono no
