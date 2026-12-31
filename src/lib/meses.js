@@ -9,5 +9,7 @@ export const mesesEntre = (desde, hasta) => {
   const [a1, m1] = desde.split("-").map(Number), [a2, m2] = hasta.split("-").map(Number);
   return (a2 * 12 + m2) - (a1 * 12 + m1);
 };
+// Fecha y hora de Costa Rica para mostrar (Error 85 del log del 30-dic: salían en hora universal, seis horas adelantadas).
+export const horaLocal = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso || "") : d.toLocaleString("sv-SE", { timeZone: "America/Costa_Rica" }).slice(0, 16); };
 export const hoyLocal = () => new Date().toLocaleDateString("sv-SE", { timeZone: "America/Costa_Rica" });
 export const mediana = xs => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b), k = Math.floor(s.length / 2); return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };

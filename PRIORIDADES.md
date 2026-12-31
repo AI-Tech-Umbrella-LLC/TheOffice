@@ -16,6 +16,18 @@ Tres entregables apilados (cada rama sale de la anterior; se mezclan en este ord
   comercios de compra frecuente van aparte y un proveedor se puede marcar «no recurrente» (78). Salarios por pagar con
   saldo: Controles usa el criterio de Cierre, que ahora también reconoce «sueldos» y «acumulados» (80).
 
+- **Hacienda** (`fix/log-30dic-hacienda`; Errores 70–75 y 82–85): el 101 se calcula solo con la tabla de tramos del
+  periodo (`data/referencia/renta-tramos.json`; 2026: Decreto 45333-H) y admite créditos fiscales; sin tabla ni tarifa (o
+  una 103 sin tarifa) el impuesto queda **pendiente** y «Aprobar (MH)» no deja aprobar, ni en rojo con nota (70). El
+  acumulado de renta corta en el último día del mes de trabajo (73) y usa el ejercicio fiscal de cada compañía: la ficha
+  manda, luego `fiscalyear_last_month` de Odoo, luego diciembre (75). Se avisa qué compañías con movimientos quedaron sin
+  renta y por qué (74). Factor de crédito: valen las ventas por asiento del año anterior; con ventas sin tarifa deducible
+  el factor queda pendiente (crédito esperado en cero, rojo), no en 100 % (83). Detalle de la declaración bajo su fila,
+  con cerrar, y se cierra al filtrar (71, 72). La 270 muestra «Total informado», no «A pagar» (82). La última conexión
+  del plugin se guarda en el ambiente (84). Horas en hora de Costa Rica y ejemplos sin repetir (85).
+  *Al salir el decreto de tramos de cada año hay que agregar su tabla al archivo. La 102 sigue al 30 % general (las
+  escalonadas de PYME, por validar).*
+
 ## Estado (29-dic-2026) — bitácoras de Victor del 24 y 27-dic (Errores 39–65)
 
 Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este orden).

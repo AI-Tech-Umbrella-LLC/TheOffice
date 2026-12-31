@@ -7,7 +7,8 @@
 // nada: presentar es de una persona (con el plugin que llena el portal, si se quiere).
 import { idDe, nombreDe, r2, rangoMes, ultimaFechaPorCompania, mesAEvaluar, leerCuentas } from "../lib/contable.js";
 import { sumarMeses } from "../lib/meses.js";
-import { clasificarImpuesto, paquete150, paqueteRenta, formularioRenta, RENTA, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete, claseSinIva, distribucionDeFicha } from "../lib/hacienda.js";
+import { readFileSync } from "node:fs";
+import { clasificarImpuesto, paquete150, paqueteRenta, formularioRenta, RENTA, ejercicioFiscal, paquete270, juezDeReglas, claveDeclaracion, distribucionDeVentas, tipoDeFactor, tarifaAplicada, fichaParaPaquete, claseSinIva, distribucionDeFicha } from "../lib/hacienda.js";
 
 export const meta = {
   id: "hacienda", nombre: "HACIENDA", puesto: "Prepara las declaraciones",
@@ -106,7 +107,7 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
   const sinComprobante = new Map();   // cia → { documentos, base, impuesto, ejemplos }
   const apartar = (cia, campo, monto, x) => {
     const r = sinComprobante.get(cia) || { documentos: new Set(), base: 0, impuesto: 0, ejemplos: [] };
-    r[campo] += monto; if (x) { r.documentos.add(x.id); if (r.ejemplos.length < 5) r.ejemplos.push(`${String(x.name || x.ref || x.id)} (${nombreDe(x.partner_id) || "sin proveedor"})`); }
+    r[campo] += monto; if (x) { r.documentos.add(x.id); { const ej = `${String(x.name || x.ref || x.id)} (${nombreDe(x.partner_id) || "sin proveedor"})`; if (r.ejemplos.length < 5 && !r.ejemplos.includes(ej)) r.ejemplos.push(ej); } }
     sinComprobante.set(cia, r);
   };
   const movSinClave = new Map(sinClave.map(x => [x.id, x]));
@@ -160,7 +161,7 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
       const cia = idDe(x.company_id), pid = idDe(x.partner_id), info = cedulaPartner.get(pid) || {}, ag = agenciasDe(cia);
       const agencia = (pid && ag.has(String(pid))) || (info.cedula && ag.has(info.cedula)) || RE_AGENCIA.test(String(info.nombre || nombreDe(x.partner_id) || ""));
       const dua = RE_DUA.test(`${x.name || ""} ${x.ref || ""}`);
-      if ((agencia || dua) && conIva.has(x.id)) { importaciones.set(x.id, x); const r = resumenImp(cia); r.documentos.add(x.id); if (r.ejemplos.length < 5) r.ejemplos.push(`${String(x.name || x.ref || x.id)} (${nombreDe(x.partner_id) || "sin proveedor"})`); }
+      if ((agencia || dua) && conIva.has(x.id)) { importaciones.set(x.id, x); const r = resumenImp(cia); r.documentos.add(x.id); { const ej = `${String(x.name || x.ref || x.id)} (${nombreDe(x.partner_id) || "sin proveedor"})`; if (r.ejemplos.length < 5 && !r.ejemplos.includes(ej)) r.ejemplos.push(ej); } }
     }
     for (const l of bases) {
       const mid = idDe(l.move_id); if (!idsSinClave.has(mid) || importaciones.has(mid)) continue;
@@ -185,7 +186,7 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
     const nuevos = [...otrosCargos.keys()].filter(mid => !importaciones.has(mid) && Math.abs(otrosCargos.get(mid)) > 0.005);
     for (let i = 0; i < nuevos.length; i += 1000) for (const m of await odoo.leer("account.move", "search_read", [[["id", "in", nuevos.slice(i, i + 1000)]], ["name", "ref", "date", "invoice_date", "partner_id", "company_id"]], {})) {
       importaciones.set(m.id, { ...m, otrosCargos: true }); const r = resumenImp(idDe(m.company_id)); r.documentos.add(m.id);
-      if (r.ejemplos.length < 5) r.ejemplos.push(`${String(m.name || m.ref || m.id)} (${nombreDe(m.partner_id) || "sin proveedor"}, otros cargos)`);
+      { const ej = `${String(m.name || m.ref || m.id)} (${nombreDe(m.partner_id) || "sin proveedor"}, otros cargos)`; if (r.ejemplos.length < 5 && !r.ejemplos.includes(ej)) r.ejemplos.push(ej); }
     }
     for (const mid of otrosCargos.keys()) if (!importaciones.has(mid)) otrosCargos.delete(mid);
   }
@@ -355,9 +356,10 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
   // facturas, entran al 150 como ventas por asiento resumen; si la tarifa no se deduce, queda en rojo. Lo que
   // no se reconoce sigue contando como «ingresos fuera de facturas» (Error 28). Los asientos manuales que tocan
   // el IVA sin ingresos (ajustes de IVA no acreditable, por ejemplo) se listan para que el contador los vea.
+  const leerVentasPorAsiento = async (desde, hasta, soloCias = null) => {
   const ingresosFuera = new Map(), ventasPorAsiento = new Map(), ajustesIva = new Map();
   try {
-    const lineasEntry = await odoo.leerTodo("account.move.line", [["parent_state", "=", "posted"], ["date", ">=", d], ["date", "<", h], ["move_type", "=", "entry"]], ["company_id", "move_id", "account_id", "balance"]);
+    const lineasEntry = await odoo.leerTodo("account.move.line", [["parent_state", "=", "posted"], ["date", ">=", desde], ["date", "<", hasta], ["move_type", "=", "entry"], ...(soloCias ? [["company_id", "in", soloCias]] : [])], ["company_id", "move_id", "account_id", "balance"]);
     const cuentasE = await leerCuentas(odoo, lineasEntry.map(l => idDe(l.account_id)));
     const esIngreso = c => c && c.tipo === "income";
     const esIvaPagar = c => c && /^liability/.test(c.tipo) && /\biva\b|impuesto (al|de) valor agregado|d[eé]bito fiscal/i.test(c.nombre) && !/acredit|cr[eé]dito|soportad|compras|reten/i.test(c.nombre);
@@ -385,6 +387,13 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
       }
     }
   } catch (e) { log(`Ventas por asiento: no se pudieron leer (${e.message}); la regla de cero ventas queda solo con compras`); }
+  return { ingresosFuera, ventasPorAsiento, ajustesIva };
+  };
+  const { ingresosFuera, ventasPorAsiento, ajustesIva } = await leerVentasPorAsiento(d, h);
+  // Error 83 (log del 30-dic): quien registra sus ventas por asiento no tiene ventas «en facturas» del año anterior, y el
+  // factor de crédito salía en 100 % por «sin ventas conocidas». Se leen también sus ventas por asiento del año anterior.
+  const sinFacturasAntes = [...new Set([...ciasMov, ...ingresosFuera.keys()])].filter(cia => !ventasAnioAnterior.has(cia));
+  const asientosAnioAnterior = sinFacturasAntes.length ? (await leerVentasPorAsiento(`${anioAnterior}-01-01`, `${anio}-01-01`, sinFacturasAntes)).ventasPorAsiento : new Map();
 
   // --- Señales del periodo por compañía: borradores, notas sin ligar, estado en Hacienda
   const porCia = (filas, f) => { const m = new Map(); for (const x of filas) { const cia = idDe(x.company_id); m.set(cia, (m.get(cia) || 0) + f(x)); } return m; };
@@ -421,15 +430,35 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
     for (const c of companias.values()) tipoVat.set(c.id, porSocio.get(idDe(c.partner_id)) || null);
   } catch (e) { log(`Sin leer el tipo de identificación de las compañías (${e.message}): el formulario de renta sale del largo de la cédula`); }
 
-  // --- Renta (101, 102 o 103): acumulado del año por cuenta (resultados), por compañía
-  const anual = await odoo.leer("account.move.line", "read_group",
-    [[["parent_state", "=", "posted"], ["date", ">=", `${anio}-01-01`], ["date", "<", `${Number(anio) + 1}-01-01`], ["account_id.account_type", "in", ["income", "income_other", "expense", "expense_direct_cost", "expense_depreciation"]]],
-    ["balance:sum"], ["company_id", "account_id"]], { lazy: false });
+  // --- Renta (101, 102 o 103): acumulado del EJERCICIO FISCAL de cada compañía hasta el mes de trabajo, por cuenta.
+  // Error 75 (log del 30-dic): no todas cierran en diciembre. El mes de cierre sale de la ficha del cliente y, si no lo
+  // dice, de Odoo (res.company.fiscalyear_last_month); 12 por omisión. Error 73: se suma solo hasta el último día del mes
+  // de trabajo (antes sumaba todo el año calendario, incluidos los meses posteriores al corte).
+  const cierreOdoo = new Map();
+  try { for (const c of await odoo.leer("res.company", "search_read", [[["id", "in", [...companias.keys()]]], ["fiscalyear_last_month"]], {})) cierreOdoo.set(c.id, Number(c.fiscalyear_last_month) || null); }
+  catch (e) { log(`Sin leer el mes de cierre fiscal de las compañías (${e.message}): se supone diciembre salvo lo que diga la ficha`); }
+  const ejercicioDe = cia => { const f = Number(fichaDe(cia)?.particularidades?.cierreFiscal) || null, o = cierreOdoo.get(cia) || null; return { ...ejercicioFiscal(mes, f || o || 12), origen: f ? "ficha del cliente" : o ? "Odoo" : "por omisión" }; };
+  const porCierre = new Map();
+  for (const cia of companias.keys()) { const e = ejercicioDe(cia); porCierre.set(e.mesCierre, [...(porCierre.get(e.mesCierre) || []), cia]); }
+  const RESULTADOS_RENTA = ["income", "income_other", "expense", "expense_direct_cost", "expense_depreciation"];
+  const anual = [], apuntesEjercicio = new Map(), borradorEjercicio = new Map();
+  for (const [m, cias] of porCierre) {
+    const e = ejercicioFiscal(mes, m), rango = [["date", ">=", e.desde], ["date", "<=", e.hasta], ["company_id", "in", cias]];
+    anual.push(...await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ...rango, ["account_id.account_type", "in", RESULTADOS_RENTA]], ["balance:sum"], ["company_id", "account_id"]], { lazy: false }));
+    // Error 74: para decir qué compañías con movimientos se quedaron sin declaración de renta, y por qué
+    try {
+      for (const x of await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "posted"], ...rango], ["balance:sum"], ["company_id"]], { lazy: false })) apuntesEjercicio.set(idDe(x.company_id), x.__count || 0);
+      for (const x of await odoo.leer("account.move.line", "read_group", [[["parent_state", "=", "draft"], ...rango, ["account_id.account_type", "in", RESULTADOS_RENTA]], ["balance:sum"], ["company_id"]], { lazy: false })) borradorEjercicio.set(idDe(x.company_id), x.__count || 0);
+    } catch (e2) { log(`Sin contar los movimientos del ejercicio: ${e2.message}`); }
+  }
+  // Tabla de tramos de personas físicas por periodo (Error 70): la Oficina calcula el impuesto del 101 con ella.
+  let tablasRenta = {};
+  try { tablasRenta = JSON.parse(readFileSync(new URL("../../data/referencia/renta-tramos.json", import.meta.url), "utf8")).periodos || {}; } catch (e) { log(`Sin tabla de tramos de renta: ${e.message}`); }
   const cuentas = await leerCuentas(odoo, anual.map(x => idDe(x.account_id)));
 
   // --- Armar los paquetes
   const ajustesDe = (cia, imp, per) => (db && db.ajustesDeclaracion ? db.ajustesDeclaracion(claveDeclaracion(cia, imp, per)) : null) || {};
-  const paquetes = [], sinClasificar = new Map(), sinDeclaracion = [], companiasExcluidas = [];
+  const paquetes = [], sinClasificar = new Map(), sinDeclaracion = [], companiasExcluidas = [], sinRenta = [];
   const ciasConMovimiento = new Set([...agregados.values()].map(a => a.companiaId));
   for (const [cia, c] of companias) {
     const nombre = c.name;
@@ -465,7 +494,18 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
     // Error 34: la ficha puede traer las ventas del año anterior por tarifa (dictadas por el contador); mandan sobre Odoo
     const vaaFicha = ficha?.particularidades?.ventasAnioAnterior;
     const distFicha = vaaFicha && (!vaaFicha.anio || String(vaaFicha.anio) === anioAnterior) ? distribucionDeFicha(vaaFicha, vsi) : null;
-    const distAnt = distFicha || (ventasAnioAnterior.has(cia) ? distribucionDeVentas([...ventasAnioAnterior.get(cia).values()], anioAnterior, vsi) : null);
+    let distAnt = distFicha || (ventasAnioAnterior.has(cia) ? distribucionDeVentas([...ventasAnioAnterior.get(cia).values()], anioAnterior, vsi) : null);
+    // Error 83: sin ventas en facturas el año anterior, valen las registradas por asiento si a todas se les deduce la
+    // tarifa; si a alguna no, el factor queda pendiente de definir (no se supone 100 %).
+    const vAnt = asientosAnioAnterior.get(cia) || [];
+    let ventasAnteriorSinTarifa = false;
+    if (!(distAnt && distAnt.total) && vAnt.length) {
+      if (vAnt.every(v => v.tarifa)) {
+        const porT = new Map(); for (const v of vAnt) porT.set(v.tarifa, (porT.get(v.tarifa) || 0) + v.base);
+        const dA = distribucionDeVentas([...porT].map(([tarifa, base]) => ({ uso: "sale", tarifa, base, exoBase: 0 })), anioAnterior, vsi);
+        if (dA.total > 0) distAnt = { ...dA, fuente: "asientos" };
+      } else ventasAnteriorSinTarifa = true;
+    }
     // Error 36: práctica del contador: ventas exentas fijas que no están en Odoo (p. ej. ₡100 para activar la proporción)
     const vef = Number(ficha?.particularidades?.ventasExentasFijas) || 0;
     if (vef > 0) lista.push({ impuestoId: null, nombre: "ventas exentas fijas (práctica del contador, ficha)", tarifa: "ex", tasa: 0, derecho: false, noAcreditable: false, autorepercusion: false, uso: "sale", base: vef, impuesto: 0, documentos: 0, exoBase: 0, exoImpuesto: 0, documentosExonerados: 0, porFicha: true });
@@ -482,6 +522,7 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
       fuenteSaldoAnterior: aj.saldoAnterior != null ? "indicado a mano" : saldoFicha != null ? `ficha del cliente: ${ficha.saldoFuente || "libro de saldos"} (confirmado a ${ficha.saldoConfirmadoEn})` : previa ? `declaración ${previa.periodo} en la Oficina (sin confirmar contra la Cuenta Tributaria)` : null,
       anterior: anterior.get(cia) || null, borradores: borradores.get(cia) || 0, notasSinLigar: notas.get(cia) || 0, rechazadosHacienda: rechazados.get(cia) || 0, comprasSinAceptar: sinAceptar.get(cia) || 0,
       ingresosFueraDeFacturas: ingresosNoReconocidos > 0.005 ? ingresosNoReconocidos : 0,
+      ventasConocidasSinTarifa: ventasAnteriorSinTarifa || sinTarifa.length > 0 || ingresosNoReconocidos > 0.005 || undefined,
       ventasPorAsiento: reconocidas, ventasPorAsientoSinTarifa: sinTarifa, ventasPorAsientoConFacturas: conFacturasDeVenta ? vpa : [], ajustesIva: ajustesIva.get(cia) || [],
       comprasInusuales: comprasInusuales.get(cia) || [],
       excluidasPorCliente: [...excluidas.values()].filter(e => e.cia === cia).map(e => ({ documento: e.documento, proveedor: e.proveedor, nota: e.nota, autorizo: e.autorizo, base: r2(e.base), impuesto: r2(e.impuesto) })),
@@ -506,16 +547,26 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
       k.monto += Number(x.amount_untaxed) || 0; k.documentos++; compras.set(pid, k);
     }
     if (compras.size) { const p270 = paquete270({ compania: nombre, companiaId: cia, periodo: mes, compras: [...compras.values()] }); p270.juez = juezDeReglas(p270); paquetes.push(p270); }
-    // Renta (acumulado del año; completo solo en diciembre), en el formulario que le toca al contribuyente
+    // Renta (acumulado del ejercicio fiscal hasta el mes de trabajo), en el formulario que le toca al contribuyente
+    const ej = ejercicioDe(cia), anioRenta = ej.periodo;
     const saldos = anual.filter(x => idDe(x.company_id) === cia).map(x => { const ct = cuentas.get(idDe(x.account_id)); const bal = Number(x.balance) || 0;
       return { tipo: ct?.tipo, cuentaId: idDe(x.account_id), cuenta: ct?.nombre || String(idDe(x.account_id)), monto: /^income/.test(ct?.tipo || "") ? -bal : bal }; });
     if (saldos.length) {
       const fr = formularioRenta({ tipoVat: tipoVat.get(cia), cedula: companias.get(cia)?.vat, ficha: fichaDe(cia)?.particularidades?.formularioRenta });
       // los ajustes que una persona fijó siguen valiendo si el formulario cambió (estaban bajo el formulario anterior)
-      const aj2 = [fr.impuesto, ...RENTA.filter(x => x !== fr.impuesto)].map(imp => ajustesDe(cia, imp, anio)).find(a => Object.keys(a).length) || {};
+      const aj2 = [fr.impuesto, ...RENTA.filter(x => x !== fr.impuesto)].map(imp => ajustesDe(cia, imp, anioRenta)).find(a => Object.keys(a).length) || {};
+      const tabla = fr.impuesto === "101" ? tablasRenta[anioRenta] : null;
       const noDed = saldos.filter(s => /^expense/.test(s.tipo || "") && /no deducible/i.test(s.cuenta)).map(s => ({ cuenta: s.cuenta, cuentaId: s.cuentaId, monto: s.monto }));
-      const p102 = paqueteRenta({ impuesto: fr.impuesto, compania: nombre, companiaId: cia, periodo: anio, saldos, extra: { tarifa: aj2.tarifa ?? (fr.impuesto === "102" ? 30 : undefined), formularioMotivo: fr.motivo, formularioOrigen: fr.origen, ...(fr.dudoso ? { formularioDudoso: true } : {}), pagosParciales: aj2.pagosParciales ?? 0, retenciones: aj2.retenciones ?? 0, noDeducibles: aj2.noDeducibles ?? noDed, hastaMes: mes, parcial: !mes.endsWith("-12") } });
+      const p102 = paqueteRenta({ impuesto: fr.impuesto, compania: nombre, companiaId: cia, periodo: anioRenta, saldos, extra: { tarifa: aj2.tarifa ?? (fr.impuesto === "102" ? 30 : undefined), creditos: aj2.creditos ?? 0,
+        ...(fr.impuesto === "101" ? { tramos: tabla?.fisicas || null, tramosPeriodo: anioRenta, tramosFuente: tabla?.fuente || null } : {}),
+        ejercicio: { desde: ej.desde, hasta: ej.hasta, cierra: ej.cierra, mesCierre: ej.mesCierre, origen: ej.origen }, formularioMotivo: fr.motivo, formularioOrigen: fr.origen, ...(fr.dudoso ? { formularioDudoso: true } : {}), pagosParciales: aj2.pagosParciales ?? 0, retenciones: aj2.retenciones ?? 0, noDeducibles: aj2.noDeducibles ?? noDed, hastaMes: mes, parcial: ej.parcial } });
       p102.fuentes = saldos; p102.juez = juezDeReglas(p102); paquetes.push(p102);
+    } else if ((apuntesEjercicio.get(cia) || 0) > 0) {
+      // Error 74: tiene movimientos en el ejercicio y no sale en ningún formulario de renta: se dice por qué
+      const borr = borradorEjercicio.get(cia) || 0;
+      sinRenta.push({ companiaId: cia, compania: nombre, apuntes: apuntesEjercicio.get(cia), ejercicio: `${ej.desde} a ${ej.hasta}`,
+        motivo: borr ? `sus ingresos y gastos del ejercicio están en ${borr} apuntes en borrador (sin publicar): la renta solo suma lo publicado`
+          : `tiene ${apuntesEjercicio.get(cia)} apuntes publicados en el ejercicio, pero ninguno en cuentas de ingresos, costos o gastos: revise en Odoo el tipo de las cuentas donde registra sus ingresos` });
     }
   }
 
@@ -533,12 +584,14 @@ export async function ejecutar({ odoo, cfg, log, db = null, args = [] }) {
   const rojos = paquetes.filter(p => p.juez.semaforo === "rojo");
   if (rojos.length) alertas.push({ nivel: "alto", texto: `${rojos.length} declaraciones en rojo: el juez de reglas las frena.`, detalle: rojos.slice(0, 8).map(p => `${p.compania} ${p.formulario}: ${p.juez.observaciones.find(o => o.nivel === "critico")?.texto || ""}`) });
   if (companiasExcluidas.length) alertas.push({ nivel: "info", texto: `${companiasExcluidas.length} compañía${companiasExcluidas.length === 1 ? "" : "s"} excluida${companiasExcluidas.length === 1 ? "" : "s"} en la ficha (no se prepara nada): ${companiasExcluidas.slice(0, 8).map(x => x.compania + (x.motivo ? ` (${x.motivo})` : "")).join(", ")}${companiasExcluidas.length > 8 ? "…" : ""}. Para volver a incluir una, quite la marca en su ficha.`, detalle: [] });
+  if (sinRenta.length) alertas.push({ nivel: "alto", texto: `${sinRenta.length} compañías con movimientos en su ejercicio fiscal se quedaron sin declaración de renta (ni 101, ni 102, ni 103).`,
+    detalle: sinRenta.slice(0, 12).map(x => `${x.compania}: ${x.motivo}`) });
   if (sinDeclaracion.length) alertas.push({ nivel: "info", texto: `${sinDeclaracion.length} compañías sin IVA en ${mes} y sin ficha de IVA: no se preparó declaración. Si están inscritas en IVA, declaran en cero: créeles la ficha (pestaña Hacienda) y la próxima corrida las prepara.`, detalle: sinDeclaracion.slice(0, 10).map(x => x.compania) });
   if (!campoMH) alertas.push({ nivel: "info", texto: "Esta instancia no expone el estado de aceptación en Hacienda por documento: el juez no puede revisar rechazos ni compras sin aceptar.", detalle: [] });
   if (!alertas.length) alertas.push({ nivel: "ok", texto: `Sin movimiento en ${mes}.`, detalle: [] });
 
   return {
     agente: meta.nombre, titulo: `Declaraciones de ${mes}`, corrida: new Date().toISOString(), segundos: Math.round((Date.now() - t0) / 100) / 10, llamadasOdoo: odoo.llamadas,
-    mes, totales, sinDeclaracion, excluidas: companiasExcluidas, paquetes, resumen: paquetes.map(p => ({ impuesto: p.impuesto, compania: p.compania, companiaId: p.companiaId, periodo: p.periodo, semaforo: p.juez.semaforo, pagar: p.totales.pagar ?? null, favor: p.totales.favor ?? null })), alertas
+    mes, totales, sinDeclaracion, sinRenta, excluidas: companiasExcluidas, paquetes, resumen: paquetes.map(p => ({ impuesto: p.impuesto, compania: p.compania, companiaId: p.companiaId, periodo: p.periodo, semaforo: p.juez.semaforo, pagar: p.totales.pagar ?? null, favor: p.totales.favor ?? null })), alertas
   };
 }

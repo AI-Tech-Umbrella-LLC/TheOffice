@@ -135,6 +135,19 @@ test("Errores 27 y 28: las ventas del mes en un asiento resumen entran al 150 co
   assert.deepEqual(pB.extra.ajustesIva.map(a => [a.asiento, a.ivaCredito]), [["Ajuste de IVA no acreditable", -5000]]);
   assert.ok(pB.juez.observaciones.some(o => o.regla === "ajustes-iva" && /no acreditable/.test(o.texto)));
   const pC = r.paquetes.find(p => p.impuesto === "150" && p.companiaId === 3);
+  // Error 83 (log del 30-dic): C tiene ventas (por asiento) y no se les deduce la tarifa: el factor queda pendiente, no en 100 %
+  const propC = pC.casillas.find(x => x.id === "prop");
+  assert.deepEqual([propC.pendiente, propC.monto], [true, 0]); assert.match(propC.fuente, /pendiente de definir/);
+  assert.ok(pC.juez.observaciones.some(o => o.regla === "factor" && o.nivel === "critico" && /no supone 100 %/.test(o.texto)));
+  // y B, sin facturas el año anterior pero con sus ventas de ese año por asiento al 13 %, toma el factor de ahí
+  const d83 = JSON.parse(JSON.stringify(datos));
+  const en2025 = x => ({ ...x, date: "2025-06-30" });
+  d83["account.move"].push(en2025(mv(C2, 55, "Registro de ingresos por ventas de 2025")));
+  d83["account.move.line"].push(en2025(asiento(C2, 55, "Registro de ingresos por ventas de 2025", 955, [700, "Ventas"], -1000000)), en2025(asiento(C2, 55, "Registro de ingresos por ventas de 2025", 956, [210, "IVA por pagar"], -130000)),
+    en2025(asiento(C2, 55, "Registro de ingresos por ventas de 2025", 957, [800, "Caja"], 1130000)));
+  const r83 = await agente.ejecutar({ odoo: new OdooSimulado(d83), cfg: { HACIENDA_MES: "2026-02" }, log: () => {} });
+  const propB = r83.paquetes.find(p => p.impuesto === "150" && p.companiaId === 2).casillas.find(x => x.id === "prop");
+  assert.match(propB.fuente, /ventas de 2025 \(registradas por asiento\)/); assert.equal(propB.pendiente, undefined);
   const cC = Object.fromEntries(pC.casillas.map(x => [x.id, x.monto]));
   assert.ok(!cC.v13, "sin tarifa deducible, no se inventa una casilla");
   assert.equal(pC.extra.ingresosFueraDeFacturas, 500000); assert.equal(pC.extra.ventasPorAsientoSinTarifa.length, 1);
@@ -989,7 +1002,8 @@ test("Error 65 (log del 27-dic): el formulario de renta sale del tipo de contrib
   assert.deepEqual([r.totales.declaraciones101, r.totales.declaraciones102, r.totales.declaraciones103], [1, 0, 0]);
   // a una persona física no se le aplica el 30 % de sociedades: el impuesto queda en cero y por validar hasta que el contador ponga la tarifa
   assert.deepEqual([p.totales.tarifa, p.totales.impuesto], [0, 0]);
-  assert.ok(p.juez.observaciones.some(o => o.regla === "tarifa" && /por tramos/.test(o.texto)));
+  assert.equal(p.extra.porTramos, true, "desde el Error 70 (30-dic) el impuesto del 101 sale de la tabla de tramos del periodo; aquí la renta neta no llega al tramo gravado");
+  assert.ok(p.juez.observaciones.some(o => o.regla === "tramos"));
   assert.equal(Object.fromEntries(p.casillas.map(x => [x.id, x.monto])).ing, 1200000, "las cifras son las mismas: cambia el formulario");
   db.sincronizarDeclaraciones(1, r.paquetes);
   const d101 = db.declaraciones({ impuesto: "101" })[0];
@@ -1009,4 +1023,76 @@ test("Error 65 (log del 27-dic): el formulario de renta sale del tipo de contrib
   // vacío en la ficha: vuelve a lo automático
   hacienda.guardarFicha({ db, companiaId: 1, datos: { formulario_renta: "" }, quien: "victor", companias });
   assert.equal((await correr()).paquetes.find(x => esRenta(x.impuesto)).impuesto, "101");
+});
+
+test("Errores 70, 73, 74 y 75 (log del 30-dic): 101 por tramos y sin aprobar con el impuesto pendiente; renta con corte al mes y con el ejercicio fiscal de la compañía; aviso de quién quedó sin renta", async () => {
+  const { impuestoPorTramos, ejercicioFiscal, paqueteRenta, juezDeReglas: juez } = await import("../src/lib/hacienda.js");
+  const { readFileSync: leer } = await import("node:fs");
+  const tabla = JSON.parse(leer(join(RAIZ, "data", "referencia", "renta-tramos.json"), "utf8")).periodos["2026"];
+  // Error 70: la tabla de tramos 2026 de personas físicas, aplicada tramo por tramo
+  assert.deepEqual(tabla.fisicas.map(t => [t.hasta, t.tarifa]), [[6244000, 0], [8329000, 10], [10414000, 15], [20872000, 20], [null, 25]]);
+  assert.equal(impuestoPorTramos(6000000, tabla.fisicas).impuesto, 0, "bajo el tramo exento");
+  assert.equal(impuestoPorTramos(9000000, tabla.fisicas).impuesto, 208500 + 100650, "10 % de 2 085 000 + 15 % de 671 000");
+  assert.equal(impuestoPorTramos(25000000, tabla.fisicas).impuesto, 208500 + 312750 + 2091600 + 1032000, "hasta el 25 % sobre el exceso de 20 872 000");
+  assert.equal(impuestoPorTramos(-5, tabla.fisicas).impuesto, 0);
+  const saldos = [{ tipo: "income", cuentaId: 1, cuenta: "Honorarios", monto: 12000000 }, { tipo: "expense", cuentaId: 2, cuenta: "Gastos", monto: 3000000 }];
+  const con = paqueteRenta({ impuesto: "101", compania: "Persona", companiaId: 7, periodo: "2026", saldos, extra: { tramos: tabla.fisicas, tramosPeriodo: "2026", tramosFuente: tabla.fuente, creditos: 20520 } });
+  assert.deepEqual([con.totales.renta, con.totales.impuesto, con.extra.porTramos, con.extra.tarifaPendiente], [9000000, 309150 - 20520, true, undefined], "calculado solo, menos los créditos fiscales que puso el contador");
+  assert.match(con.casillas.find(c => c.id === "tar").nota, /Decreto Ejecutivo 45333-H/);
+  const sin = paqueteRenta({ impuesto: "101", compania: "Persona", companiaId: 7, periodo: "2031", saldos, extra: { tramos: null, tramosPeriodo: "2031" } });
+  assert.deepEqual([sin.totales.impuesto, sin.extra.tarifaPendiente], [0, true], "sin tabla del periodo no se supone: queda pendiente");
+  assert.equal(juez(sin).semaforo, "rojo"); assert.ok(juez(sin).observaciones.some(o => o.regla === "tarifa" && /pendiente \(no es cero\)/.test(o.texto)));
+  assert.equal(paqueteRenta({ impuesto: "101", compania: "P", companiaId: 7, periodo: "2031", saldos, extra: { tarifa: 10 } }).totales.impuesto, 900000, "la tarifa que fija el contador manda");
+  assert.equal(paqueteRenta({ impuesto: "103", compania: "P", companiaId: 7, periodo: "2026", saldos, extra: { tarifa: 0 } }).extra.tarifaPendiente, undefined, "una pública no sujeta se declara con tarifa 0 puesta a propósito");
+  assert.equal(paqueteRenta({ impuesto: "102", compania: "S", companiaId: 7, periodo: "2026", saldos, extra: {} }).totales.impuesto, 2700000, "la sociedad sigue al 30 %");
+
+  // Error 75: ejercicio fiscal
+  assert.deepEqual(ejercicioFiscal("2026-09", 12), { desde: "2026-01-01", hasta: "2026-09-30", periodo: "2026", cierra: "2026-12", mesCierre: 12, parcial: true });
+  assert.deepEqual(ejercicioFiscal("2026-09", 9), { desde: "2025-10-01", hasta: "2026-09-30", periodo: "2026", cierra: "2026-09", mesCierre: 9, parcial: false });
+  assert.deepEqual([ejercicioFiscal("2026-11", 9).desde, ejercicioFiscal("2026-11", 9).periodo, ejercicioFiscal("2026-02", 12).hasta], ["2026-10-01", "2027", "2026-02-28"]);
+
+  // El agente: corte al mes (73), ejercicio de la compañía (75) y quién queda sin renta (74)
+  const datos = instancia();
+  const ingreso = datos["account.move.line"].find(l => /^4-01/.test(l.account_id[1]) && l.date.startsWith("2026-02") && l.balance < 0);
+  datos["account.move.line"].push({ ...ingreso, id: 88001, date: "2026-03-20", balance: -5000000 },      // después del corte: no entra
+    { ...ingreso, id: 88002, date: "2025-11-15", balance: -700000 });                                    // del año anterior: entra solo si el ejercicio empieza en octubre
+  datos["res.company"].push({ id: 2, name: "Solo Balance", vat: "3101000002" }, { id: 3, name: "En Borrador", vat: "3101000003" });
+  datos["account.move.line"].push({ ...ingreso, id: 88003, company_id: [2, "Solo Balance"], account_id: [210, "2-01 IVA por pagar"], balance: -1000, tax_ids: [], tax_line_id: false },
+    { ...ingreso, id: 88004, company_id: [3, "En Borrador"], parent_state: "draft", balance: -9000 }, { ...ingreso, id: 88005, company_id: [3, "En Borrador"], account_id: [210, "2-01 IVA por pagar"], balance: -1, tax_ids: [], tax_line_id: false });
+  const db = new BaseDeDatos(":memory:"), companias = [{ id: 1, name: "Ceiba" }];
+  const correr = async () => agente.ejecutar({ odoo: new OdooSimulado(datos), cfg: { HACIENDA_MES: "2026-02" }, log: () => {}, db });
+  const r = await correr(), renta = x => x.paquetes.find(p => /^10[123]$/.test(p.impuesto) && p.companiaId === 1), ing = p => p.casillas.find(c => c.id === "ing").monto;
+  assert.equal(ing(renta(r)), 1200000, "Error 73: solo hasta el último día de febrero; los 5 000 000 de marzo no entran");
+  assert.deepEqual([renta(r).periodo, renta(r).extra.ejercicio.desde, renta(r).extra.ejercicio.hasta, renta(r).extra.parcial], ["2026", "2026-01-01", "2026-02-28", true]);
+  assert.deepEqual(r.sinRenta.map(x => [x.compania, /en borrador/.test(x.motivo), /ninguno en cuentas de ingresos/.test(x.motivo)]), [["Solo Balance", false, true], ["En Borrador", true, false]], "Error 74: se dice quién quedó sin renta y por qué");
+  assert.ok(r.alertas.some(a => a.nivel === "alto" && /se quedaron sin declaración de renta/.test(a.texto)));
+  // cierre en febrero fijado en la ficha: el ejercicio va de marzo a febrero y trae lo de noviembre
+  assert.match(hacienda.guardarFicha({ db, companiaId: 1, datos: { cierre_fiscal: "13" }, quien: "v", companias }).error, /de 1 a 12/);
+  hacienda.guardarFicha({ db, companiaId: 1, datos: { cierre_fiscal: "2" }, quien: "victor", companias });
+  const r2 = await correr();
+  assert.equal(ing(renta(r2)), 1900000, "Error 75: con cierre en febrero suma desde marzo del año anterior");
+  assert.deepEqual([renta(r2).extra.ejercicio.desde, renta(r2).extra.ejercicio.origen, renta(r2).extra.parcial], ["2025-03-01", "ficha del cliente", false]);
+  assert.ok(renta(r2).juez.observaciones.some(o => o.regla === "ejercicio"));
+});
+
+test("Errores 70, 82 y 85 (log del 30-dic): una renta con el impuesto pendiente no se aprueba ni en rojo con nota; la 270 es informativa; la hora sale en hora de Costa Rica", async () => {
+  const { paqueteRenta, juezDeReglas: juez } = await import("../src/lib/hacienda.js");
+  const { horaLocal } = await import("../src/lib/meses.js");
+  const db = new BaseDeDatos(":memory:");
+  const saldos = [{ tipo: "income", cuentaId: 1, cuenta: "Honorarios", monto: 12000000 }];
+  const pend = paqueteRenta({ impuesto: "101", compania: "Persona", companiaId: 7, periodo: "2031", saldos, extra: { tramos: null, tramosPeriodo: "2031" } }); pend.fuentes = saldos; pend.juez = juez(pend);
+  db.sincronizarDeclaraciones(1, [pend]);
+  const d = db.declaraciones({ impuesto: "101" })[0];
+  assert.match(hacienda.motivoNoAprobar(d), /el impuesto de este formulario 101 está pendiente/);
+  assert.match(hacienda.resumen(d).noAprobar, /pendiente/);
+  // con la tarifa puesta en Ajustes deja de estar pendiente (y no cae en el 30 % de sociedades)
+  const r = hacienda.ajustar({ db, id: d.id, ajustes: { tarifa: "10" }, quien: "victor" });
+  assert.equal(r.paquete.totales.impuesto, 1200000); assert.equal(hacienda.motivoNoAprobar(db.declaracion(d.id)), null);
+  const r0 = hacienda.ajustar({ db, id: d.id, ajustes: { tarifa: "", pagosParciales: "5" }, quien: "victor" });
+  assert.deepEqual([r0.paquete.extra.tarifaPendiente, r0.paquete.totales.impuesto], [true, 0], "quitar la tarifa la deja pendiente otra vez: nunca supone 30 %");
+  // Error 82
+  assert.equal(hacienda.resumen({ id: 1, impuesto: "270", compania: "x", compania_id: 1, periodo: "2026-09", estado: "preparada", paquete: { totales: { total: 5 }, extra: {} } }).informativa, true);
+  // Error 85: 2026-12-30T18:23 en hora universal son las 12:23 en Costa Rica
+  assert.equal(horaLocal("2026-12-30T18:23:34.000Z"), "2026-12-30 12:23");
+  assert.match(hacienda.flujo([{ impuesto: "150", estado: "preparada", paquete: { totales: {} }, juez: {} }], { ultimaCorrida: "2026-12-30T18:23:34.000Z" })[0].detalle, /última corrida 2026-12-30 12:23 \(hora de Costa Rica\)/);
 });

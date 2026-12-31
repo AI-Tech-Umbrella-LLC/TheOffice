@@ -187,12 +187,15 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   // solo y la Oficina compara; el crédito rebajado nunca se digita.
   const propDelMes = ventasTotal > 0 ? r2(ventasConDerecho / ventasTotal * 100) : 100;
   const dist = extra.distribucion && extra.distribucion.total ? extra.distribucion : distribucionDeVentas(agregados, null, vsi);
-  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}${extra.distribucion.fuente === "ficha" ? " (ficha del cliente)" : ""}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : "sin ventas conocidas";
+  const fuenteDist = extra.distribucion && extra.distribucion.total ? `ventas de ${extra.distribucion.anio}${extra.distribucion.fuente === "ficha" ? " (ficha del cliente)" : extra.distribucion.fuente === "asientos" ? " (registradas por asiento)" : ""}` : ventasTotal > 0 ? "ventas del periodo (sin año anterior)" : extra.ventasConocidasSinTarifa ? "pendiente de definir: hay ventas registradas por asiento y no se les puede deducir la tarifa" : "sin ventas conocidas";
   const factorFijo = extra.proporcion != null ? r2(extra.proporcion) : extra.ficha && extra.ficha.factor != null ? r2(extra.ficha.factor) : null;
+  // Error 83 (log del 30-dic): con ventas que existen (por asiento) pero sin tarifa conocida, el factor NO es 100 %:
+  // queda pendiente y el crédito esperado en cero hasta que una persona lo fije en la ficha o en Ajustes.
+  const factorPendiente = factorFijo == null && !(extra.distribucion && extra.distribucion.total) && !(ventasTotal > 0) && Boolean(extra.ventasConocidasSinTarifa);
   let creditoEsperado = 0; const porTarifa = [];
   for (const t of ORDEN_TARIFAS) {
     const xs = de("purchase", t).filter(a => !a.noAcreditable); if (!xs.length || !POR_ID[t].tasa) continue;
-    const base = gravada(xs), tasa = POR_ID[t].tasa, aplicada = factorFijo != null ? r2(tasa * factorFijo / 100) : tarifaAplicada(tasa, dist);
+    const base = gravada(xs), tasa = POR_ID[t].tasa, aplicada = factorFijo != null ? r2(tasa * factorFijo / 100) : factorPendiente ? 0 : tarifaAplicada(tasa, dist);
     const cr = factorFijo != null ? r2(suma(xs, "impuesto") * factorFijo / 100) : r2(base * aplicada / 100);
     creditoEsperado += cr; porTarifa.push({ tarifa: t, tasa, base, soportado: r2(suma(xs, "impuesto")), tarifaAplicada: aplicada, credito: cr, gastoUtilidades: r2(suma(xs, "impuesto") - cr) });
   }
@@ -205,9 +208,10 @@ export function paquete150({ compania, companiaId, periodo, agregados = [], extr
   let factor = soportado > 0 ? r2(creditoEsperado / soportado * 100) : factorFijo ?? 100;
   const plenoEnTodas = porTarifa.length > 0 && porTarifa.every(x => x.tarifaAplicada === x.tasa);
   if (factorFijo == null && (plenoEnTodas || (factor > 100 && factor <= 100.5))) factor = 100;
+  if (factorPendiente) factor = 0;
   const tipoFactor = factorFijo != null ? (extra.ficha?.factorTipo || "fijado a mano") : tipoDeFactor(dist);
   c("prop", "credito", "Factor de crédito esperado (%) — lo aplica el portal, solo para control", factor, porTarifa.map(x => ({ impuesto: `compras ${POR_ID[x.tarifa].etiqueta}`, base: x.base, impuesto_monto: x.soportado, tarifa_aplicada: x.tarifaAplicada, credito: x.credito })),
-    { porcentaje: true, calculada: propDelMes, confirmada: factorFijo != null, tipo: tipoFactor, fuente: factorFijo != null ? (extra.proporcion != null ? "ajuste de la declaración" : `ficha del cliente (${extra.ficha?.factorAnio || "sin año"})`) : fuenteDist, informativo: true });
+    { porcentaje: true, calculada: propDelMes, confirmada: factorFijo != null, tipo: tipoFactor, fuente: factorFijo != null ? (extra.proporcion != null ? "ajuste de la declaración" : `ficha del cliente (${extra.ficha?.factorAnio || "sin año"})`) : fuenteDist, informativo: true, ...(factorPendiente ? { pendiente: true } : {}) });
   const credito = c("cf", "credito", "Crédito fiscal del periodo (lo calcula el portal; debe coincidir)", creditoEsperado, [], { total: true, esperado: true });
   c("gu", "credito", "Gasto para utilidades (IVA pagado que no se acredita)", soportado - creditoEsperado, [], { total: true, esperado: true, informativo: true });
   const det = r2(debito + arep - credito);
@@ -245,6 +249,32 @@ export function formularioRenta({ tipoVat = null, cedula = null, ficha = null } 
   return { impuesto: "102", origen: "supuesto", motivo: "sin tipo de identificación ni cédula en Odoo: se supone sociedad", dudoso: true };
 }
 
+// Impuesto de una persona física por tramos de renta neta (Error 70 del log del 30-dic). tramos: [{ hasta, tarifa }] en
+// orden, con «hasta» null en el último. Devuelve el impuesto y el detalle tramo por tramo, para que se vea de dónde sale.
+export function impuestoPorTramos(rentaNeta, tramos) {
+  const renta = Math.max(0, Number(rentaNeta) || 0), detalle = [];
+  let desde = 0, impuesto = 0;
+  for (const t of tramos || []) {
+    const tope = t.hasta == null ? Infinity : Number(t.hasta);
+    const base = Math.max(0, Math.min(renta, tope) - desde), imp = r2(base * Number(t.tarifa) / 100);
+    if (base > 0 || !detalle.length) detalle.push({ desde, hasta: t.hasta ?? null, tarifa: Number(t.tarifa), base: r2(base), impuesto: imp });
+    impuesto += imp; desde = tope;
+    if (renta <= tope) break;
+  }
+  return { impuesto: r2(impuesto), detalle };
+}
+
+// Ejercicio fiscal de una compañía respecto del mes de trabajo (Error 75 del log del 30-dic). No todos cierran en
+// diciembre: con cierre en setiembre, el ejercicio va de octubre a setiembre. mesCierre: 1–12 (12 por omisión).
+// Devuelve desde (primer día), hasta (último día del mes de trabajo: el corte, Error 73), el periodo (año en que
+// cierra el ejercicio), el mes en que cierra y si a ese mes el ejercicio todavía va por la mitad.
+export function ejercicioFiscal(mes, mesCierre = 12) {
+  const m = Math.min(12, Math.max(1, Number(mesCierre) || 12)), [a, mm] = String(mes).split("-").map(Number);
+  const anioCierre = mm <= m ? a : a + 1, inicio = m === 12 ? [anioCierre, 1] : [anioCierre - 1, m + 1];
+  const dd = n => String(n).padStart(2, "0"), ultimo = new Date(Date.UTC(a, mm, 0)).getUTCDate();
+  return { desde: `${inicio[0]}-${dd(inicio[1])}-01`, hasta: `${a}-${dd(mm)}-${dd(ultimo)}`, periodo: String(anioCierre), cierra: `${anioCierre}-${dd(m)}`, mesCierre: m, parcial: mm !== m };
+}
+
 // Renta anual (101, 102 o 103), desde los saldos del año por tipo de cuenta de Odoo.
 // saldos: [{ tipo (account_type), cuentaId, cuenta, monto }] con monto positivo = ingreso o gasto según su naturaleza.
 // extra: { tarifa (%), pagosParciales, retenciones, noDeducibles: [{cuenta, monto}] }
@@ -264,21 +294,29 @@ export function paqueteRenta({ impuesto = "102", compania, companiaId, periodo, 
   const gastos = c("gas", "gastos", "Gastos deducibles", suma(gastosTodos) - suma(noDed), rastro(gastosTodos));
   const nd = c("nd", "gastos", "Gastos no deducibles (se suman a la renta)", suma(noDed), rastro(noDed), { porValidar: true });
   const renta = c("rn", "determinacion", "Renta neta (ingresos − costo − gastos deducibles)", ingresos + otros - costo - gastos, [], { total: true });
-  // La tarifa del 30 % es de sociedades. A una persona física el impuesto se le calcula por tramos de renta neta (la
-  // tabla cambia cada año por decreto) y una persona pública puede no estar sujeta: la Oficina no los supone; hasta que
-  // el contador ponga la tarifa efectiva en Ajustes, el impuesto queda en cero y marcado por validar.
-  const tarifa = c("tar", "determinacion", "Tarifa (%)", extra.tarifa ?? (imp102 ? 30 : 0), [], { porcentaje: true, porValidar: true,
+  // La tarifa del 30 % es de sociedades. A una persona física el impuesto se le calcula por tramos de renta neta, con
+  // la tabla del periodo (extra.tramos, de data/referencia/renta-tramos.json): la Oficina la aplica sola (Error 70 del
+  // log del 30-dic). Si el contador fija una tarifa en Ajustes, manda esa. Sin tabla del periodo ni tarifa (o persona
+  // pública sin tarifa), el impuesto NO se supone: queda pendiente y la declaración no se puede aprobar.
+  const tarifaFija = extra.tarifa != null && extra.tarifa !== "" ? Number(extra.tarifa) : null;
+  const porTramos = !imp102 && tarifaFija == null && String(impuesto) === "101" && Array.isArray(extra.tramos) && extra.tramos.length ? impuestoPorTramos(renta, extra.tramos) : null;
+  const tarifaPendiente = !imp102 && tarifaFija == null && !porTramos;
+  const efectiva = porTramos && renta > 0 ? r2(porTramos.impuesto / renta * 100) : 0;
+  const tarifa = c("tar", "determinacion", porTramos ? "Tarifa efectiva (%), por tramos" : "Tarifa (%)", porTramos ? efectiva : tarifaFija ?? (imp102 ? 30 : 0), [], { porcentaje: true, porValidar: true,
     nota: imp102 ? "30% general; las PYMES por ingresos brutos tienen tarifas escalonadas: confirmar por compañía."
-      : String(impuesto) === "101" ? "Persona física: el impuesto va por tramos de renta neta (tabla del periodo). Ponga en Ajustes la tarifa efectiva que resulte de la tabla; sin ella el impuesto queda en cero."
-      : "Persona pública: confirme si está sujeta y con qué tarifa, y póngala en Ajustes; sin ella el impuesto queda en cero." });
-  const imp = c("imp", "determinacion", "Impuesto sobre la renta", Math.max(0, renta) * tarifa / 100, [], { total: true });
+      : porTramos ? `Calculado con la tabla de tramos de personas físicas de ${extra.tramosPeriodo || periodo}${extra.tramosFuente ? ` (${extra.tramosFuente})` : ""}: ${porTramos.detalle.map(t => `${t.tarifa} % sobre ₡${entero(t.base).toLocaleString("es-CR")}`).join("; ")}. No resta los créditos fiscales por hijos y cónyuge: póngalos en Ajustes si aplican.`
+      : String(impuesto) === "101" ? (tarifaFija != null ? "Tarifa fijada por el contador en Ajustes (en vez de la tabla de tramos)." : `Persona física: no está la tabla de tramos del periodo ${extra.tramosPeriodo || periodo}. Agréguela (data/referencia/renta-tramos.json) o ponga en Ajustes la tarifa efectiva; hasta entonces el impuesto queda pendiente y no se puede aprobar.`)
+      : tarifaFija != null ? "Tarifa fijada por el contador en Ajustes." : "Persona pública: confirme si está sujeta y con qué tarifa, y póngala en Ajustes (0 si no está sujeta); hasta entonces el impuesto queda pendiente y no se puede aprobar." });
+  const bruto = porTramos ? porTramos.impuesto : Math.max(0, renta) * tarifa / 100;
+  const cf = imp102 ? 0 : c("cf", "determinacion", "Créditos fiscales (hijos y cónyuge)", Math.min(Number(extra.creditos) || 0, bruto), [], { porValidar: true });
+  const imp = c("imp", "determinacion", "Impuesto sobre la renta", bruto - cf, porTramos ? porTramos.detalle.map(t => ({ cuenta: `${t.tarifa} % de ₡${entero(t.desde).toLocaleString("es-CR")} ${t.hasta == null ? "en adelante" : `a ₡${entero(t.hasta).toLocaleString("es-CR")}`}`, monto: t.impuesto })) : [], { total: true });
   const pp = c("pp", "determinacion", "Pagos parciales del periodo", extra.pagosParciales || 0, [], { porValidar: true });
   const ret = c("ret", "determinacion", "Retenciones acreditables", extra.retenciones || 0, [], { porValidar: true });
   const det = r2(imp - pp - ret);
   c("pagar", "determinacion", "Impuesto a pagar", Math.max(0, det), [], { total: true, resultado: true });
   c("favor", "determinacion", "Saldo a favor", Math.max(0, -det), [], { total: true, resultado: true });
   const totales = { ingresos: r2(ingresos + otros), costo, gastos, noDeducibles: nd, renta, tarifa, impuesto: imp, pagosParciales: pp, retenciones: ret, pagar: Math.max(0, det), favor: Math.max(0, -det) };
-  return { impuesto: String(impuesto), formulario: FORMULARIOS[impuesto].nombre, compania, companiaId, periodo, casillas, totales, extra, porValidar: true };
+  return { impuesto: String(impuesto), formulario: FORMULARIOS[impuesto].nombre, compania, companiaId, periodo, casillas, totales, extra: { ...extra, tarifaPendiente: tarifaPendiente || undefined, porTramos: porTramos ? true : undefined }, porValidar: true };
 }
 
 // Informativa 270: compras del periodo sin comprobante electrónico, por proveedor.
@@ -317,6 +355,7 @@ export function juezDeReglas(p) {
     if (cas.prop && cas.prop.monto < 100 && !cas.prop.confirmada) ob("prorrata", "alto", `El factor de crédito esperado es ${cas.prop.monto}% (${cas.prop.tipo}, según ${cas.prop.fuente}). El portal lo aplica solo con las ventas del año anterior: confirme que coincida con la ficha del cliente antes de cargar.`);
     if (cas.prop && (cas.prop.monto < 0 || cas.prop.monto > 100)) ob("factor", "critico", `El factor de crédito (${cas.prop.monto}%) está fuera de 0–100 %: hay un error en la ficha o en las ventas del año anterior.`);
     if (x.ficha && x.ficha.factor != null && !x.ficha.factorAnio) ob("factor", "alto", "La ficha del cliente tiene un factor de crédito sin el año de cálculo: anótelo (el factor se recalcula cada diciembre).");
+    if (cas.prop && cas.prop.pendiente) ob("factor", "critico", "Factor de crédito pendiente de definir: la compañía tiene ventas registradas por asiento (no por factura) y no se les puede deducir la tarifa. La Oficina no supone 100 %: el crédito esperado está en cero hasta que se fije el factor en la ficha del cliente (o la proporción en Ajustes).");
     if (cas.prop && cas.prop.fuente === "sin ventas conocidas" && p.totales.soportado > 0) ob("factor", "alto", "No hay ventas del año anterior ni del periodo para saber qué tarifa de crédito aplicará el portal: fije el factor en la ficha del cliente.");
     for (const k of Object.keys(cas)) if (/^v/.test(k) && !cas[k].total && cas[k].monto < 0) ob("ventas-negativas", "alto", `${cas[k].etiqueta}: ₡${colones(cas[k].monto)}. Hay notas de crédito o reversiones mayores que las ventas del mes: el portal no acepta ventas negativas; revisar antes de cargar.`);
     if (p.totales.autorepercusion > 0) ob("autorepercusion", "alto", `₡${colones(p.totales.autorepercusion)} de IVA por auto repercusión (servicios del exterior): solo vale con la factura electrónica de compra (FEC) emitida antes de declarar; sin FEC no hay crédito ni gasto deducible.`);
@@ -396,9 +435,11 @@ export function juezDeReglas(p) {
   }
   if (esRenta(p.impuesto)) {
     ob("validar", "alto", "Mapeo por validar con el contador: gastos no deducibles, tarifa aplicable, pagos parciales y retenciones.");
-    if (p.impuesto !== "102" && !(Number(p.totales.tarifa) > 0)) ob("tarifa", "alto", p.impuesto === "101"
-      ? "Persona física (formulario 101): el impuesto se calcula por tramos de renta neta y la Oficina no aplica la tabla sola. Ponga la tarifa efectiva en Ajustes; mientras tanto el impuesto está en cero."
-      : "Persona pública (formulario 103): confirme si está sujeta y con qué tarifa y póngala en Ajustes; mientras tanto el impuesto está en cero.");
+    if (p.extra?.tarifaPendiente) ob("tarifa", "critico", p.impuesto === "101"
+      ? "Persona física (formulario 101): falta la tabla de tramos del periodo y no hay tarifa en Ajustes. El impuesto está pendiente (no es cero): no se puede aprobar hasta definirlo."
+      : "Persona pública (formulario 103): falta definir en Ajustes si está sujeta y con qué tarifa (0 si no lo está). El impuesto está pendiente: no se puede aprobar hasta definirlo.");
+    else if (p.extra?.porTramos) ob("tramos", "info", `Impuesto calculado por tramos de renta neta (${p.extra.tramosFuente || "tabla del periodo"}); tarifa efectiva ${p.totales.tarifa} %.`);
+    if (x.ejercicio && x.ejercicio.mesCierre !== 12) ob("ejercicio", "info", `Ejercicio fiscal especial: del ${x.ejercicio.desde} al cierre de ${x.ejercicio.cierra} (${x.ejercicio.origen || "Odoo"}).`);
     if (p.extra?.formularioDudoso) ob("formulario", "alto", `Formulario de renta supuesto (${p.extra.formularioMotivo}): confirme el tipo de contribuyente en Odoo o fíjelo en la ficha del cliente.`);
     if (p.totales.renta < 0) ob("perdida", "info", `Pérdida del periodo: ₡${colones(-p.totales.renta)}.`);
     if (x.anioSinCerrar) ob("cierre", "alto", "El año anterior no está cerrado en Odoo: los saldos pueden arrastrar resultados del año pasado.");
