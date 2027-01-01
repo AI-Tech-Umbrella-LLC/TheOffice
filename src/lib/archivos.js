@@ -3,6 +3,7 @@
 //
 // Todo es puro (Buffer → datos) y con límites, porque los archivos vienen de afuera.
 import { inflateRawSync } from "node:zlib";
+import { esFormatoFecha, fechaDeSerie } from "./xls.js";
 
 export const LIMITES = { entradas: 3000, descomprimido: 120 * 1024 * 1024 };
 
@@ -53,6 +54,14 @@ export const desescapar = s => String(s ?? "").replace(/&(lt|gt|amp|quot|apos|#\
 // --- Excel .xlsx: la primera hoja como filas (números como number, el resto como texto) -------
 const columna = ref => { const m = /^([A-Z]+)/.exec(ref || ""); if (!m) return null; let n = 0; for (const ch of m[1]) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
 export function leerXLSX(buf) {
+  const hojas = leerLibroXLSX(buf, { soloPrimera: true });
+  if (!hojas.length) throw new Error("La hoja de Excel no tiene datos legibles.");
+  return hojas[0].filas;
+}
+
+// Todas las hojas de un .xlsx: [{ nombre, filas }]. Con fechasComoTexto, las celdas con formato de fecha salen como
+// «dd/mm/aaaa» (así las lee el convertidor de estados de cuenta); si no, como el número de serie de Excel.
+export function leerLibroXLSX(buf, { soloPrimera = false, fechasComoTexto = false } = {}) {
   const ent = new Map(leerZip(buf).map(e => [e.nombre.replace(/^\//, ""), e]));
   const texto = k => { const e = ent.get(k); return e && e.datos ? e.datos.toString("utf8") : null; };
   if (!ent.has("xl/workbook.xml")) throw new Error("No es una hoja de Excel .xlsx (si es .xls antiguo, guárdela como .xlsx o .csv).");
@@ -62,38 +71,56 @@ export function leerXLSX(buf) {
     const sinFonetica = m[1].replace(/<rPh\b[\s\S]*?<\/rPh>/g, "");
     compartidos.push(desescapar([...sinFonetica.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(x => x[1]).join("")));
   }
-  // primera hoja según el libro; si no se puede resolver, la primera que haya
-  let ruta = null;
+  // estilos: qué índices de estilo de celda tienen formato de fecha
+  const conFecha = new Set(); let base1904 = false;
   const libro = texto("xl/workbook.xml"), rels = texto("xl/_rels/workbook.xml.rels");
-  const rid = libro && /<sheet\b[^>]*\br:id="([^"]+)"/.exec(libro)?.[1];
-  if (rid && rels) {
-    const rel = [...rels.matchAll(/<Relationship\b[^>]*>/g)].map(x => x[0]).find(x => x.includes(`Id="${rid}"`));
+  if (fechasComoTexto) {
+    const est = texto("xl/styles.xml") || "", propios = new Map();
+    for (const m of est.matchAll(/<numFmt\b[^>]*>/g)) { const id = /numFmtId="(\d+)"/.exec(m[0])?.[1], cod = /formatCode="([^"]*)"/.exec(m[0])?.[1]; if (id) propios.set(Number(id), desescapar(cod || "")); }
+    const xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(est)?.[1] || "";
+    [...xfs.matchAll(/<xf\b[^>]*>/g)].forEach((m, i) => { const id = Number(/numFmtId="(\d+)"/.exec(m[0])?.[1] || 0); if (esFormatoFecha(id, propios.get(id))) conFecha.add(i); });
+    base1904 = /<workbookPr\b[^>]*date1904="(1|true)"/.test(libro || "");
+  }
+  // las hojas en el orden del libro; si no se pueden resolver, las que haya
+  const rutas = [];
+  for (const m of (libro || "").matchAll(/<sheet\b[^>]*>/g)) {
+    const rid = /\br:id="([^"]+)"/.exec(m[0])?.[1], nombre = desescapar(/\bname="([^"]*)"/.exec(m[0])?.[1] || "");
+    const rel = rid && rels && [...rels.matchAll(/<Relationship\b[^>]*>/g)].map(x => x[0]).find(x => x.includes(`Id="${rid}"`));
     const destino = rel && /Target="([^"]+)"/.exec(rel)?.[1];
-    if (destino) ruta = destino.startsWith("/") ? destino.slice(1) : `xl/${destino.replace(/^\.\//, "")}`;
+    const ruta = destino ? (destino.startsWith("/") ? destino.slice(1) : `xl/${destino.replace(/^\.\//, "")}`) : null;
+    if (ruta && ent.has(ruta)) rutas.push({ nombre, ruta });
   }
-  if (!ruta || !ent.has(ruta)) ruta = [...ent.keys()].filter(k => /^xl\/worksheets\/sheet\d*\.xml$/.test(k)).sort()[0];
-  const hoja = ruta && texto(ruta);
-  if (!hoja) throw new Error("La hoja de Excel no tiene datos legibles.");
-  const filas = [];
-  for (const f of hoja.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-    const r = Number(/\br="(\d+)"/.exec(f[1])?.[1]) || filas.length + 1;
-    const fila = [];
-    for (const c of (f[2] || "").matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const at = c[1], cuerpo = c[2] || "";
-      const col = columna(/\br="([A-Z]+)\d+"/.exec(at)?.[1]) ?? fila.length;
-      const tipo = /\bt="(\w+)"/.exec(at)?.[1] || "n";
-      const v = /<v>([\s\S]*?)<\/v>/.exec(cuerpo)?.[1];
-      let valor = "";
-      if (tipo === "s") valor = compartidos[Number(v)] ?? "";
-      else if (tipo === "inlineStr") valor = desescapar([...cuerpo.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(x => x[1]).join(""));
-      else if (tipo === "str" || tipo === "e") valor = desescapar(v ?? "");
-      else if (tipo === "b") valor = v === "1" ? "VERDADERO" : "FALSO";
-      else valor = v == null || v === "" ? "" : Number(v);
-      fila[col] = valor;
+  if (!rutas.length) for (const k of [...ent.keys()].filter(k => /^xl\/worksheets\/sheet\d*\.xml$/.test(k)).sort()) rutas.push({ nombre: k.replace(/^.*\/|\.xml$/g, ""), ruta: k });
+  const out = [];
+  for (const { nombre, ruta } of soloPrimera ? rutas.slice(0, 1) : rutas) {
+    const hoja = texto(ruta);
+    if (!hoja) continue;
+    const filas = [];
+    for (const f of hoja.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+      const r = Number(/\br="(\d+)"/.exec(f[1])?.[1]) || filas.length + 1;
+      const fila = [];
+      for (const c of (f[2] || "").matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const at = c[1], cuerpo = c[2] || "";
+        const col = columna(/\br="([A-Z]+)\d+"/.exec(at)?.[1]) ?? fila.length;
+        const tipo = /\bt="(\w+)"/.exec(at)?.[1] || "n";
+        const v = /<v>([\s\S]*?)<\/v>/.exec(cuerpo)?.[1];
+        let valor = "";
+        if (tipo === "s") valor = compartidos[Number(v)] ?? "";
+        else if (tipo === "inlineStr") valor = desescapar([...cuerpo.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(x => x[1]).join(""));
+        else if (tipo === "str" || tipo === "e") valor = desescapar(v ?? "");
+        else if (tipo === "b") valor = v === "1" ? "VERDADERO" : "FALSO";
+        else if (tipo === "d") valor = fechasComoTexto && /^\d{4}-\d{2}-\d{2}/.test(v || "") ? `${v.slice(8, 10)}/${v.slice(5, 7)}/${v.slice(0, 4)}` : (v ?? "");
+        else {
+          valor = v == null || v === "" ? "" : Number(v);
+          if (fechasComoTexto && typeof valor === "number" && valor > 59 && valor < 80000 && conFecha.has(Number(/\bs="(\d+)"/.exec(at)?.[1] ?? -1))) valor = fechaDeSerie(valor, base1904);
+        }
+        fila[col] = valor;
+      }
+      filas[r - 1] = Array.from(fila, x => x ?? "");
     }
-    filas[r - 1] = Array.from(fila, x => x ?? "");
+    out.push({ nombre, filas: Array.from(filas, x => x ?? []) });
   }
-  return Array.from(filas, x => x ?? []);
+  return out;
 }
 
 // --- Texto separado (CSV, TXT): detecta codificación y separador ------------------------------

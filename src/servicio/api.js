@@ -341,6 +341,19 @@ export function crearApi(opciones) {
   ruta("GET", "/api/extractos", (q, p, c, quien, ctx) => ctx.db.extractos({ estado: q.estado || "activo", companiaId: q.compania ? Number(q.compania) : null }));
   ruta("GET", "/api/extractos/diarios", (q, p, c, quien, ctx) => extractosSrv.diarios({ corridas: ctx.corridas }));
   ruta("POST", "/api/extractos/vista-previa", async (q, p, cuerpo, quien, ctx) => extractosSrv.vistaPrevia({ corridas: ctx.corridas, db: ctx.db, cuerpo }));
+  // Convertidor de estados de cuenta: el archivo del banco (PDF, Excel, CSV, HTML) → movimientos por cuenta y el Excel
+  // que importa Odoo. No guarda nada ni escribe en Odoo; la conversión queda en la auditoría.
+  ruta("GET", "/api/extractos/bancos", () => extractosSrv.bancos());
+  ruta("POST", "/api/extractos/convertir", async (q, p, cuerpo, quien, ctx) => {
+    const r = await extractosSrv.convertir({ corridas: ctx.corridas, cuerpo });
+    if (r.error) return error(400, r.error);
+    ctx.db.auditar(quien, "convertir", "estado-de-cuenta", null, { banco: r.banco, formato: r.formato, cuentas: r.grupos.length, movimientos: r.total });
+    return r;
+  });
+  ruta("POST", "/api/extractos/convertir/excel", async (q, p, cuerpo) => {
+    const r = await extractosSrv.excelDeEstado({ cuerpo });
+    return r.error ? error(400, r.error) : r;
+  });
   ruta("POST", "/api/extractos", async (q, p, cuerpo, quien, ctx) => {
     const r = await extractosSrv.importar({ corridas: ctx.corridas, db: ctx.db, cuerpo, quien });
     if (r.error) return error(400, r.error);

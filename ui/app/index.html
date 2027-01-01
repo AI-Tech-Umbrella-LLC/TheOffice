@@ -1275,8 +1275,11 @@ var CAMPOS_EX = [["fecha","Fecha"],["descripcion","Descripción"],["referencia",
 var EST_LINEA = { "en-libros":["en libros","ok"], propuesta:["asiento propuesto","alto"], registrada:["asiento en Odoo","ok"], pendiente:["pendiente","critico"], ignorada:["ignorada","neutro"] };
 var TIPO_LINEA = { cargo:"cargo bancario", interes:"intereses", transferencia:"transferencia propia", cobro:"cobro", pago:"pago", entrada:"entrada", salida:"salida" };
 V.extractos = function(){
-  return '<section><h2>Subir un extracto bancario</h2><div class="aviso">Los movimientos del banco que ya están en el <b>módulo de conciliación de TecnoDEM</b> se traen solos al emparejar (una fila por conciliación). Para una cuenta que no se concilia ahí, descargue del banco el estado de cuenta en <b>CSV, TXT o Excel (.xlsx)</b> y súbalo aquí eligiendo su cuenta. La app reconoce las columnas (fecha, descripción, débito y crédito o monto, saldo); si no, se indican a mano. Al importar, el agente <b>Extractos</b> compara cada movimiento con los libros: lo que falta y es <b>cargo bancario, intereses o transferencia entre cuentas propias</b> queda como asiento en <b>Aprobaciones → Asientos</b>; los <b>cobros y pagos</b> muestran la factura que calza. Nada se escribe en Odoo desde aquí.</div>'+
-    '<div class="fila"><select id="exDiario" style="min-width:320px"><option value="">Cargando cuentas de banco…</option></select><input type="file" id="exArchivo" accept=".csv,.txt,.xlsx,text/csv,text/plain">'+
+  return '<section><h2>Convertir un estado de cuenta del banco</h2><div class="aviso">Suba el estado tal como lo manda el banco o el cliente, en <b>PDF, Excel (.xlsx o .xls), CSV o HTML</b>. La Oficina reconoce el banco (BAC, Promerica, BNCR, Davivienda, Davibank, BCT, Lafise, Improsa, BCR, Banco Popular, Cathay, Scotiabank), separa las cuentas, <b>revisa que los movimientos cuadren con el saldo del propio estado</b> y deja dos salidas: el <b>Excel listo para importar a Odoo</b> (fecha, documento, debe, haber, detalle) y la opción de <b>importarlo a los Extractos de la Oficina</b> para emparejarlo con los libros. No escribe nada en Odoo ni guarda el archivo. Un PDF escaneado (imagen) todavía no se puede leer aquí.</div>'+
+    '<div class="fila"><input type="file" id="ecArchivo" accept=".pdf,.xlsx,.xls,.csv,.html,.htm" aria-label="Estado de cuenta del banco"><label class="sub" for="ecBanco">Banco</label><select id="ecBanco"><option value="auto">Detectar solo</option></select>'+
+    '<button class="b" id="ecConvertir">Convertir</button></div><div id="ecResultado" aria-live="polite"></div></section>'+
+    '<section><h2>Subir un extracto bancario</h2><div class="aviso">Los movimientos del banco que ya están en el <b>módulo de conciliación de TecnoDEM</b> se traen solos al emparejar (una fila por conciliación). Para una cuenta que no se concilia ahí, descargue del banco el estado de cuenta en <b>CSV, TXT o Excel (.xlsx)</b> y súbalo aquí eligiendo su cuenta (un PDF o .xls del banco también entra: pasa por el convertidor de arriba). La app reconoce las columnas (fecha, descripción, débito y crédito o monto, saldo); si no, se indican a mano. Al importar, el agente <b>Extractos</b> compara cada movimiento con los libros: lo que falta y es <b>cargo bancario, intereses o transferencia entre cuentas propias</b> queda como asiento en <b>Aprobaciones → Asientos</b>; los <b>cobros y pagos</b> muestran la factura que calza. Nada se escribe en Odoo desde aquí.</div>'+
+    '<div class="fila"><select id="exDiario" style="min-width:320px"><option value="">Cargando cuentas de banco…</option></select><input type="file" id="exArchivo" accept=".csv,.txt,.xlsx,.xls,.pdf,.html,.htm,text/csv,text/plain">'+
     '<button class="b gh" id="exVer">Ver cómo se lee</button></div><div id="exVista"></div></section>'+
     '<section><h2>Extractos importados</h2><div class="fila">'+filtroCia("extractos")+'<span class="sub" style="flex:1">Las cuentas de banco de cada cliente salen juntas. Movimientos por estado. «Emparejar ahora» vuelve a comparar todo con los libros (después de registrar algo en Odoo, por ejemplo).</span><button class="b gh" data-correr="extractos">Emparejar ahora</button></div><div id="exTabla">Cargando…</div><div id="exLineas"></div></section>'+
     '<section><h2>Revisar comprobantes (zip de PDF y XML)</h2><div class="aviso">Para los clientes que mandan sus facturas en un zip: suba el zip y la app dice de cada XML de Hacienda a qué compañía corresponde, si Hacienda lo aceptó y si <b>ya está en Odoo</b>, en el buzón sin registrar o <b>falta</b>. No carga nada en Odoo (eso espera a la confirmación de TecnoDEM) ni guarda el archivo.</div>'+
@@ -1289,6 +1292,7 @@ function leerArchivo(input, cb){
   var rd=new FileReader(); rd.onload=function(){ cb({ nombre:f.name, base64:aBase64(rd.result) }); }; rd.onerror=function(){ msg("No se pudo leer el archivo.", true); }; rd.readAsArrayBuffer(f);
 }
 function cargarExtractos(){
+  if(!S.bancosEc) api("/api/extractos/bancos").then(function(bs){ S.bancosEc=bs; pintarBancosEc(); }).catch(function(){}); else pintarBancosEc();
   if(!S.diariosBanco) api("/api/extractos/diarios").then(function(ds){ S.diariosBanco=ds; pintarDiariosBanco(); }).catch(function(e){ msg(e.message,true); }); else pintarDiariosBanco();
   api("/api/extractos").then(pintarExtractos).catch(function(e){ msg(e.message,true); });
 }
@@ -1312,6 +1316,56 @@ function pintarExtractos(lista){
   el.innerHTML = tabla(["Compañía","Banco","Periodo",{t:"Mov.",n:1},{t:"En libros",n:1},{t:"Con asiento",n:1},{t:"Pendientes",n:1},{t:"Saldo final",n:1},"Cuadra",""], filas);
   aplicarFiltroCia("extractos");
 }
+/* ---------- Convertidor de estados de cuenta (el «Convertidor Universal» de la firma, en el servidor) ---------- */
+function pintarBancosEc(){ var s=$("#ecBanco"); if(!s || s.options.length>1) return; (S.bancosEc||[]).forEach(function(b){ var o=document.createElement("option"); o.value=b.id; o.textContent=b.nombre; s.appendChild(o); }); }
+var COMO_SE_SUPO = { encabezado:"reconocido por el encabezado", contenido:"reconocido por el contenido: confirme que es el correcto", elegido:"elegido a mano", supuesto:"supuesto: el archivo no dice el banco" };
+function cuadreHtml(c){
+  if(!c || c.estado==="sin-saldo") return '<span class="est neutro" title="El estado no trae el saldo después de cada movimiento: no se pudo revisar">sin saldo para revisar</span>';
+  if(c.estado==="cuadra") return '<span class="est ok" title="Saldo anterior más o menos cada movimiento da el saldo que imprime el banco">cuadra con el saldo</span> <span class="sub">'+n(c.revisadas)+' revisados · saldo inicial '+mon2(c.saldoInicial)+' → final '+mon2(c.saldoFinal)+(c.saldoAlReves?' · saldo de tarjeta (sube con los cargos)':'')+'</span>';
+  return '<span class="est critico">no cuadra</span> <span class="sub">'+n(c.malas.length)+' de '+n(c.revisadas)+' movimientos no dan con el saldo del estado (filas '+c.malas.slice(0,12).join(", ")+(c.malas.length>12?'…':'')+')</span>';
+}
+function fechaCorta(iso){ var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(iso||""); return m?m[3]+"/"+m[2]+"/"+m[1]:String(iso||""); }
+function mon2(x){ return x==null?"—":Number(x).toLocaleString("es-CR",{minimumFractionDigits:2, maximumFractionDigits:2}); }
+function convertirEstado(){
+  leerArchivo($("#ecArchivo"), function(a){
+    S.ecArchivo=a; S.ecBanco=$("#ecBanco").value; var el=$("#ecResultado"); el.innerHTML='<div class="sub">Leyendo el estado de cuenta…</div>';
+    api("/api/extractos/convertir", { archivo:a, banco:S.ecBanco }).then(function(r){ S.ec=r; pintarEstadoConvertido(r); }).catch(function(e){ el.innerHTML='<div class="aviso" style="border-color:var(--critico)">'+esc(e.message)+'</div>'; });
+  });
+}
+function pintarEstadoConvertido(r){
+  var el=$("#ecResultado"); if(!el) return;
+  var h='<div class="aviso"><b>'+esc(r.bancoNombre)+'</b> <span class="sub">('+esc(COMO_SE_SUPO[r.deteccion]||r.deteccion||"")+')</span> · '+esc(String(r.formato).toUpperCase())+(r.paginas?' de '+n(r.paginas)+' página'+(r.paginas===1?'':'s'):'')+' · <b>'+n(r.total)+' movimientos</b> en '+n(r.grupos.length)+' cuenta'+(r.grupos.length===1?'':'s')+' · '+esc(r.archivo)+'</div>'+
+    (r.avisos||[]).map(function(a){ return '<div class="sub" style="color:var(--alto)">• '+esc(a)+'</div>'; }).join("");
+  h += r.grupos.map(function(g, k){
+    var filas=g.movimientos.concat(g.ultimos||[]);
+    var diarios='<select id="ecDiario-'+k+'" data-buscar="1" aria-label="Cuenta de banco en Odoo para '+esc(g.etiqueta)+'" style="min-width:280px"><option value="">cuenta de banco en Odoo…</option>'+(S.diariosBanco||[]).map(function(d){ return '<option value="'+d.id+'"'+(g.diarioSugerido===d.id?' selected':'')+'>'+esc(d.compania)+' — '+esc(d.nombre)+(d.moneda?' ('+esc(d.moneda)+')':'')+(d.numero?' · '+esc(d.numero):'')+'</option>'; }).join("")+'</select>';
+    return '<div class="grupo-cli"><div class="cab fila"><h3 style="margin:0;font-size:14px">'+esc(g.etiqueta)+'</h3>'+(g.moneda?'<span class="est neutro">'+esc(g.moneda)+'</span>':'')+(g.cuenta?'<span class="sub mono">'+esc(g.cuenta)+'</span>':'')+
+      '<span class="sub">'+n(g.total)+' movimientos'+(g.desde?' · del '+esc(fechaCorta(g.desde))+' al '+esc(fechaCorta(g.hasta)):'')+' · entra '+mon2(g.totalDebe)+' · sale '+mon2(g.totalHaber)+'</span></div>'+
+      '<div class="fila" style="margin:4px 0">'+cuadreHtml(g.cuadre)+'</div>'+
+      (g.avisos||[]).map(function(a){ return '<div class="sub" style="color:var(--alto)">• '+esc(a)+'</div>'; }).join("")+
+      tabla(["#","Fecha","Documento",{t:"Debe (entra)",n:1},{t:"Haber (sale)",n:1},"Detalle",{t:"Saldo",n:1}], filas.map(function(m, i){ var num=i<g.movimientos.length?i+1:g.total-(filas.length-1-i);
+        return [n(num), m.fecha?'<span style="white-space:nowrap">'+esc(fechaCorta(m.fecha))+'</span>':'<span class="est critico">sin fecha</span>', '<span class="mono">'+esc(m.documento)+'</span>', m.debe!=null?mon2(m.debe):'', m.haber!=null?mon2(m.haber):'', esc(m.detalle), m.saldo!=null?'<span class="sub">'+mon2(m.saldo)+'</span>':'']; }))+
+      (g.total>g.movimientos.length?'<div class="sub">Se muestran los primeros '+n(g.movimientos.length)+' y los últimos '+n((g.ultimos||[]).length)+' de '+n(g.total)+'. El Excel los lleva todos.</div>':'')+
+      '<div class="fila" style="margin-top:8px"><button class="b" data-ec-excel="'+esc(g.clave)+'" title="'+esc(g.excel)+'">Descargar Excel para Odoo</button><span style="flex:1"></span>'+diarios+
+      '<button class="b gh" data-ec-importar="'+esc(g.clave)+'" data-k="'+k+'" title="Deja los movimientos en los Extractos de la Oficina y los empareja con los libros. No escribe en Odoo.">Importar a Extractos</button></div></div>'; }).join("");
+  el.innerHTML=h;
+}
+function descargarExcelEstado(clave, boton){
+  if(!S.ecArchivo) return msg("Vuelva a elegir el archivo.", true); boton.disabled=true;
+  api("/api/extractos/convertir/excel", { archivo:S.ecArchivo, banco:S.ecBanco, grupo:clave }).then(function(j){
+    var bin=atob(j.base64), bytes=new Uint8Array(bin.length), i; for(i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    var a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})); a.download=j.nombre; document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1000); boton.disabled=false; msg("Descargado "+j.nombre+" ("+n(j.movimientos)+" movimientos).");
+  }).catch(function(e){ boton.disabled=false; msg(e.message,true); });
+}
+function importarEstadoConvertido(clave, k, boton){
+  var sel=$("#ecDiario-"+k), diarioId=sel?Number(sel.value):0; if(!diarioId) return msg("Elija la cuenta de banco de Odoo a la que corresponde.", true);
+  if(!S.ecArchivo) return msg("Vuelva a elegir el archivo.", true); boton.disabled=true; msg("Importando y emparejando…");
+  api("/api/extractos", { diarioId:diarioId, archivo:S.ecArchivo, banco:S.ecBanco, grupo:clave, comoEstado:true }).then(function(j){
+    var e=j.emparejado; msg("Importados "+n(j.nuevos)+" movimientos"+(j.repetidos?" ("+n(j.repetidos)+" ya estaban)":"")+"."+(e&&e.totales?" Emparejados: "+n(e.totales.enLibros)+" en libros, "+n(e.totales.propuestas)+" con asiento propuesto, "+n(e.totales.pendientes)+" pendientes.":""));
+    boton.textContent="Importado"; cargarExtractos();
+  }).catch(function(e){ boton.disabled=false; msg(e.message,true); });
+}
 function opcionesEx(){ return { diarioId:Number($("#exDiario").value), archivo:S.exArchivo }; }
 function verExtracto(extra){
   var c=opcionesEx(); if(!c.diarioId) return msg("Elija la cuenta de banco.", true); if(!c.archivo) return msg("Elija el archivo.", true);
@@ -1326,6 +1380,8 @@ function pintarVistaEx(v){
     '<label class="sub">Fila de encabezados <input class="f" id="exFila" type="number" min="1" style="width:60px" value="'+(v.filaEncabezados!=null?v.filaEncabezados+1:"")+'"></label>'+
     '<label class="sub">Fechas <select id="exFormato"><option value="dmy"'+(v.formatoFecha!=="mdy"?" selected":"")+'>día/mes/año</option><option value="mdy"'+(v.formatoFecha==="mdy"?" selected":"")+'>mes/día/año</option></select></label>'+
     '<label class="sub"><input type="checkbox" id="exInvertir"> invertir signos</label><button class="b gh" id="exReleer">Volver a leer</button></div></details>';
+  if(v.estadoDeCuenta) mapa='<div class="sub" style="margin:6px 0">Leído con el convertidor de estados de cuenta: <b>'+esc(v.estadoDeCuenta.bancoNombre)+'</b>'+(v.estadoDeCuenta.grupo&&v.estadoDeCuenta.grupo!=="UNICA"?' · cuenta '+esc(v.estadoDeCuenta.grupo):'')+'.</div>';
+  if(v.error && !v.encabezados){ el.innerHTML='<div class="aviso" style="border-color:var(--critico)">'+esc(v.error)+'</div>'+((v.grupos||[]).length?'<div class="sub">Cuentas del estado: '+v.grupos.map(function(g){ return esc(g.etiqueta)+' ('+n(g.total)+' mov.)'; }).join(" · ")+'. Use «Convertir un estado de cuenta del banco», arriba, para elegir la cuenta de cada una.</div>':''); return; }
   if(v.error){ el.innerHTML='<div class="aviso" style="border-color:var(--critico)">'+esc(v.error)+'</div>'+mapa+(v.muestra&&v.muestra.length?'<div class="sub">Primeras filas del archivo (para ubicar los encabezados):</div>'+tabla(["#"].concat(Array.from({length:ncol},function(_,i){ return 'col. '+(i+1); })), v.muestra.map(function(f,i){ return [n(i+1)].concat(Array.from({length:ncol},function(_,k){ return '<span class="sub">'+esc(f[k]==null?"":f[k])+'</span>'; })); })):''); return; }
   el.innerHTML='<div class="aviso">'+esc(v.diario.compania)+' — <b>'+esc(v.diario.nombre)+'</b> · '+esc(v.formato.toUpperCase())+' · <b>'+n(v.total)+' movimientos</b> del '+esc(v.desde)+' al '+esc(v.hasta)+
     ' · entradas '+mon(v.entradas)+' · salidas '+mon(v.salidas)+(v.saldoFinal!=null?' · saldo inicial '+mon(v.saldoInicial)+' → final '+mon(v.saldoFinal)+' · '+(v.cuadra?'<span class="est ok">cuadra</span>':'<span class="est critico">no cuadra</span>'):' · el archivo no trae saldo')+
@@ -2108,6 +2164,9 @@ $("#main").addEventListener("click", function(ev){
   else if (d.aplicarAsiento){ if(!confirm("Esto CREA el asiento en Odoo"+(S.estado.publicarAsientos?" y lo publica":" en borrador")+". ¿Continuar?")) return; t.disabled=true; msg("Creando en Odoo…");
     api("/api/asientos/"+d.aplicarAsiento+"/aplicar",{}).then(function(j){ msg(j.mensaje); cargarAsientos(); }).catch(function(e){ t.disabled=false; msg(e.message,true); cargarAsientos(); }); }
   else if (t.id==="exVer"){ leerArchivo($("#exArchivo"), function(a){ S.exArchivo=a; verExtracto(); }); }
+  else if (t.id==="ecConvertir"){ convertirEstado(); }
+  else if (d.ecExcel){ descargarExcelEstado(d.ecExcel, t); }
+  else if (d.ecImportar){ importarEstadoConvertido(d.ecImportar, d.k, t); }
   else if (t.id==="exReleer"){ verExtracto(opcionesMapa()); }
   else if (t.id==="exImportar"){ importarExtracto(); }
   else if (t.id==="cbRevisar"){ revisarComprobantes(); }
