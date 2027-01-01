@@ -36,6 +36,19 @@ Tres entregables apilados (cada rama sale de la anterior; se mezclan en este ord
   conversaciones del Director llevan el nombre que les pone la persona y un tema o cliente (se propone solo si la
   primera pregunta nombra a una compañía), salen agrupadas y tienen buscador (66).
 
+## Estado (1-ene-2027)
+
+- **Convertidor de estados de cuenta** (`feat/convertidor-estados-de-cuenta`): el «Convertidor Universal» que la firma
+  usa en el navegador pasa al servidor de la Oficina (`src/lib/estados-cuenta/`). Lee PDF, Excel (.xlsx y .xls binario),
+  CSV y HTML de los 12 bancos, separa las cuentas y deja el Excel que importa Odoo (fecha, documento, debe, haber,
+  detalle) o importa los movimientos a Extractos. Pantalla: Extractos → «Convertir un estado de cuenta del banco».
+  Mejoras sobre el original: detección del banco por el encabezado, cuadre contra la columna de saldo del estado,
+  avisos en vez de supuestos callados, Davibank con cualquier IBAN, Promerica sin perder movimientos, montos de Excel en
+  texto, nombre del archivo con cuenta y periodo. Dependencia nueva: `pdfjs-dist` (solo extrae texto).
+  *Falta: validar cada banco con estados reales (las pruebas son con estados inventados), reconocimiento de caracteres
+  para PDF escaneados, y la lectura diaria del buzón (siguiente entregable; depende de qué buzón se lee y con qué
+  credencial).*
+
 ## Estado (29-dic-2026) — bitácoras de Victor del 24 y 27-dic (Errores 39–65)
 
 Cinco entregables apilados (cada rama sale de la anterior; se mezclan en este orden).

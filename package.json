@@ -16,7 +16,8 @@
     "servicio": "node src/servicio/index.js"
   },
   "dependencies": {
-    "nodemailer": "^6.9.14"
+    "nodemailer": "^6.9.14",
+    "pdfjs-dist": "4.10.38"
   },
   "engines": {
     "node": ">=20"
